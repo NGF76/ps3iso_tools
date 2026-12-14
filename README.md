@@ -78,7 +78,7 @@ ps3iso GAME.iso -o GAME_NAME --json
 
 ### Interactive shell
 
-Run `ps3iso` with no arguments (or `ps3iso shell`) to open an AI-CLI-style
+Run `ps3iso` with no arguments (or `ps3iso shell`) to open an CLI-style
 prompt with command history and saved commands:
 
 ```text
