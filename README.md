@@ -1,0 +1,153 @@
+# ps3iso
+
+A robust command-line tool that extracts PlayStation 3 game ISO images into a
+normal folder. It is written in pure Python 3 and needs no external programs,
+no root privileges and no FUSE mount.
+
+The output folder contains the contents of the disc root (`PS3_GAME/`,
+`PS3_DISC.SFB`, `PS3_UPDATE/`, and so on), so it can be used directly by
+emulators and backup tools.
+
+## Supported images
+
+* **Decrypted official PS3 disc dumps** using UDF 2.50 with the metadata
+  partition used by Blu-ray/PS3 discs.
+* **Homebrew and repacked PS3 ISOs** using ISO9660/Joliet, including images
+  produced by `makeps3iso`.
+* **Hybrid images** containing both filesystems: UDF is preferred; use
+  `--filesystem iso9660` to force the ISO9660 reader.
+* **Split images** such as `game.iso.0`, `game.iso.1` and 7-Zip-style
+  `game.iso.001`, `game.iso.002` sets.
+
+Encrypted PS3 images (the 3K3Y/redump encrypted format) are **not** decrypted.
+If an image looks encrypted the tool stops with a clear message; decrypt it
+first with a tool such as `ps3dec` or 3K3Y, then extract the resulting ISO.
+
+## Requirements
+
+* Python 3.9 or newer
+* Any operating system with Python's standard library (Linux, macOS, Windows)
+
+## Installation
+
+```sh
+python3 -m pip install .
+```
+
+This installs the `ps3iso` command. To run without installing, use
+`PYTHONPATH=src python3 -m ps3iso ...` from the repository root.
+
+## Usage
+
+The ISO name never has to be typed if you pass the folder that contains it:
+
+```sh
+# Extract a game folder that holds the ISO (output: <folder>/<ISO name>/)
+ps3iso "/path/to/Game Folder"
+
+# Same thing, passing the ISO file itself
+ps3iso "/path/to/GAME.iso"
+
+# Choose the output directory explicitly
+ps3iso "/path/to/Game Folder" -o /games/GAME_NAME
+```
+
+`ps3iso <image>` is a shortcut for `ps3iso extract <image>`; the explicit form
+works too. A folder must contain exactly one ISO (or one split set); otherwise
+the tool lists the candidates and asks you to pass one.
+
+More examples:
+
+```sh
+# A split image: pass the folder, the base name, or any part
+ps3iso "/path/to/Game Folder"               # folder holds GAME.iso.0/.1/...
+ps3iso GAME.iso -o GAME_NAME                # base name, parts found automatically
+ps3iso GAME.iso.0 -o GAME_NAME
+
+# Inspect an image without extracting
+ps3iso info "/path/to/Game Folder"
+ps3iso list "/path/to/Game Folder"
+
+# Machine-readable output
+ps3iso info GAME.iso --json
+ps3iso list GAME.iso --json
+ps3iso GAME.iso -o GAME_NAME --json
+```
+
+### Extraction options
+
+| Option | Meaning |
+| --- | --- |
+| `-o, --output DIR` | Output directory. Default: ISO name without `.iso` next to the image. |
+| `-f, --force` | Replace an existing output directory (old data is removed only after a successful extraction). |
+| `--continue` | Resume into an existing output directory, skipping files that are already complete. |
+| `-j, --jobs N` | Number of files written in parallel (default: up to 4). |
+| `--verify` | Compare every extracted file with the image data using SHA-256. |
+| `--dry-run` | Show what would be extracted; write nothing. |
+| `--keep-partial` | Keep the temporary directory when extraction fails. |
+| `--no-times` | Do not restore modification times. |
+| `--symlinks` | Recreate symlinks; absolute and escaping targets are skipped. |
+| `--ignore-space` | Skip the free-space check. |
+| `--require-ps3` | Fail unless the image looks like a PS3 game. |
+| `--no-progress` | Disable the progress display. |
+| `--json` | Print a JSON result instead of a summary. |
+| `--filesystem auto\|udf\|iso9660` | Filesystem reader to use (default: `auto`). |
+
+By default the extractor writes to a temporary sibling directory and atomically
+renames it into place after every file has been written. A failed extraction
+does not leave a half-written output directory behind unless `--keep-partial`
+is used. Add `--verify` to compare each file with the image data using SHA-256.
+
+## Typical output
+
+```
+GAME_NAME/
+├── PS3_DISC.SFB
+├── PS3_GAME/
+│   ├── PARAM.SFO
+│   ├── EBOOT.BIN
+│   ├── ICON0.PNG
+│   └── USRDIR/
+│       └── ...
+└── PS3_UPDATE/
+    └── ...
+```
+
+The tool reads `PS3_GAME/PARAM.SFO` for the game title and title ID. If the SFO
+is missing, it falls back to the `PlayStation3` header that ISO-building tools
+store at image offset `0x800`.
+
+## Development
+
+Run the test suite (it only uses the standard library):
+
+```sh
+PYTHONPATH=src python3 -m unittest discover -s tests -t . -v
+```
+
+The tests build small UDF 2.50 and ISO9660/Joliet images on the fly, including a
+metadata-partition layout and split-image cases, so no PS3 game image is needed.
+
+If the independent [`udfkit`](https://pypi.org/project/udfkit/) Blu-ray writer
+is installed, an additional integration test generates a real UDF 2.50 image
+(physical partition plus metadata partition) with that separate implementation
+and verifies an exact extraction:
+
+```sh
+python3 -m pip install udfkit
+PYTHONPATH=src python3 -m unittest tests.test_udfkit_integration -v
+```
+
+## Limitations
+
+* Encrypted disc images must be decrypted before extraction.
+* The readers are read-only; the tool does not create, modify or repair ISOs.
+* UDF support targets revision 2.50 as used by PS3/Blu-ray discs; common
+  1.02/2.01 UDF images are also readable. Unusual vendor extensions are
+  reported as warnings or skipped. Virtual Allocation Table (VAT) discs are
+  not supported.
+* ISO9660 images with logical block sizes other than 2048 bytes are rejected.
+
+## License
+
+MIT. See `LICENSE`.
