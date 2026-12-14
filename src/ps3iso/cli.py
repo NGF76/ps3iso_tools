@@ -11,18 +11,19 @@ from pathlib import Path
 from typing import List, Optional
 
 from . import __author__, __version__
-from .errors import Ps3IsoError
+from .errors import ExtractionError, Ps3IsoError, UsageError
 from .extract import (
     Options,
     collect_info,
     extract,
     iter_list_entries,
+    verify_manifest,
 )
 from .filesystem import open_filesystem
 from .image import resolve_image_path
 from .util import human_duration, human_size
 
-_COMMANDS = {"extract", "list", "info", "version", "shell"}
+_COMMANDS = {"extract", "list", "info", "verify", "version", "shell"}
 
 
 def _default_jobs() -> int:
@@ -75,7 +76,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--continue",
         dest="continue_",
         action="store_true",
-        help="resume extraction into an existing output directory",
+        help="resume into an existing output directory (add --verify to re-check files)",
     )
     extract_parser.add_argument(
         "-j",
@@ -121,6 +122,48 @@ def _build_parser() -> argparse.ArgumentParser:
         help="fail if the image does not look like a PS3 game",
     )
     extract_parser.add_argument(
+        "--include",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="extract only paths matching GLOB (repeatable; ** crosses folders)",
+    )
+    extract_parser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="skip paths matching GLOB (repeatable)",
+    )
+    extract_parser.add_argument(
+        "--manifest",
+        metavar="FILE",
+        help="write a JSON SHA-256 manifest of the extracted files",
+    )
+    extract_parser.add_argument(
+        "--verify-manifest",
+        metavar="FILE",
+        help="verify the extracted folder against an existing manifest",
+    )
+    extract_parser.add_argument(
+        "--retries",
+        type=int,
+        default=2,
+        metavar="N",
+        help="retry failed reads/writes N times (default: %(default)s)",
+    )
+    extract_parser.add_argument(
+        "--skip-errors",
+        action="store_true",
+        help="continue past files that cannot be extracted",
+    )
+    extract_parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="print each file as it is written or skipped",
+    )
+    extract_parser.add_argument(
         "--no-progress",
         dest="progress",
         action="store_false",
@@ -161,6 +204,38 @@ def _build_parser() -> argparse.ArgumentParser:
         "--json",
         action="store_true",
         help="print JSON instead of a table",
+    )
+
+    verify_parser = subparsers.add_parser(
+        "verify",
+        help="verify an extracted folder against a manifest",
+        description="Check files, sizes and SHA-256 hashes against a manifest.",
+    )
+    verify_parser.add_argument(
+        "output",
+        nargs="?",
+        help="extracted game folder (default: the output path stored in the manifest)",
+    )
+    verify_parser.add_argument(
+        "--manifest",
+        required=True,
+        metavar="FILE",
+        help="manifest JSON written by extract --manifest",
+    )
+    verify_parser.add_argument(
+        "--quick",
+        action="store_true",
+        help="check types and sizes without hashing file contents",
+    )
+    verify_parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="fail when the folder contains files not listed in the manifest",
+    )
+    verify_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="print JSON instead of a summary",
     )
 
     subparsers.add_parser(
@@ -239,6 +314,13 @@ def _command_extract(args: argparse.Namespace) -> int:
         require_ps3=args.require_ps3,
         progress=args.progress,
         jobs=args.jobs,
+        include=args.include,
+        exclude=args.exclude,
+        manifest=args.manifest,
+        verify_manifest=args.verify_manifest,
+        retries=args.retries,
+        skip_errors=args.skip_errors,
+        verbose=args.verbose,
     )
     result = extract(
         image_path,
@@ -258,12 +340,16 @@ def _command_extract(args: argparse.Namespace) -> int:
             "symlinks": result.symlinks,
             "bytes": result.total_bytes,
             "skipped": result.skipped,
+            "failed": result.failed,
+            "failures": result.failures,
+            "manifest": str(result.manifest) if result.manifest else None,
+            "verified": result.verified,
             "dry_run": bool(args.dry_run),
             "elapsed": result.elapsed,
             "warnings": result.warnings,
         }
         print(json.dumps(payload, indent=2, ensure_ascii=False))
-        return 0
+        return 1 if result.failed else 0
     if args.dry_run:
         header = "Would extract"
     else:
@@ -274,25 +360,51 @@ def _command_extract(args: argparse.Namespace) -> int:
             label = ("%s (%s)" % (label, result.title_id)).strip()
         print("Game: %s" % label)
     print("Filesystem: %s" % result.filesystem)
+    details = []
+    if result.skipped:
+        details.append("%d skipped/filtered" % result.skipped)
+    if result.failed:
+        details.append("%d failed" % result.failed)
     print(
-        "%s %d files, %d directories%s into %s"
+        "%s %d files, %d directories%s into %s%s"
         % (
             header,
             result.files,
             result.dirs,
             (" and %d symlinks" % result.symlinks) if result.symlinks else "",
             result.output,
+            (" (%s)" % ", ".join(details)) if details else "",
         )
     )
     if not args.dry_run:
+        elapsed = max(0.001, result.elapsed)
+        rate = human_size(result.total_bytes / elapsed)
         print(
-            "Wrote %s in %s"
-            % (human_size(result.total_bytes), human_duration(result.elapsed))
+            "Wrote %s in %s (%s/s)"
+            % (
+                human_size(result.total_bytes),
+                human_duration(result.elapsed),
+                rate,
+            )
         )
+        if result.manifest:
+            print("Manifest: %s" % result.manifest)
+        if result.verified:
+            print("Manifest verified successfully.")
     else:
         print("Data size: %s" % human_size(result.total_bytes))
+    if result.failures:
+        print("", file=sys.stderr)
+        for message in result.failures[:100]:
+            print("ps3iso: failed: %s" % message, file=sys.stderr)
+        remaining = len(result.failures) - 100
+        if remaining > 0:
+            print(
+                "ps3iso: ... and %d more failed file(s)" % remaining,
+                file=sys.stderr,
+            )
     _print_warnings(result.warnings)
-    return 0
+    return 1 if result.failed else 0
 
 
 def _command_list(args: argparse.Namespace) -> int:
@@ -339,6 +451,70 @@ def _command_info(args: argparse.Namespace) -> int:
         fs.close()
 
 
+def _command_verify(args: argparse.Namespace) -> int:
+    manifest = Path(args.manifest).expanduser()
+    output = args.output
+    if not output:
+        try:
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+        except OSError as exc:
+            raise ExtractionError("cannot read manifest %s: %s" % (manifest, exc))
+        except ValueError as exc:
+            raise ExtractionError(
+                "manifest %s is not valid JSON: %s" % (manifest, exc)
+            )
+        if not isinstance(payload, dict) or not payload.get("output"):
+            raise UsageError(
+                "output directory is required because the manifest has no "
+                "'output' field"
+            )
+        output = str(payload["output"])
+    check = verify_manifest(
+        output,
+        manifest,
+        quick=args.quick,
+        strict=args.strict,
+    )
+    if args.json:
+        payload = {
+            "manifest": str(manifest),
+            "output": str(Path(output).expanduser()),
+            "ok": check.ok,
+            "checked": check.checked,
+            "files": check.files,
+            "directories": check.dirs,
+            "symlinks": check.symlinks,
+            "extra": check.extra,
+            "errors": check.errors,
+        }
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0 if check.ok else 1
+
+    if check.ok:
+        print(
+            "Verified %d entries (%d files, %d directories, %d symlinks)."
+            % (check.checked, check.files, check.dirs, check.symlinks)
+        )
+        if check.extra:
+            print(
+                "Note: %d file(s)/folder(s) in the output are not listed in "
+                "the manifest." % check.extra
+            )
+        return 0
+
+    print(
+        "Verification failed: %d problem(s) in %d checked entries."
+        % (len(check.errors), check.checked),
+        file=sys.stderr,
+    )
+    for message in check.errors[:50]:
+        print("ps3iso: %s" % message, file=sys.stderr)
+    remaining = len(check.errors) - 50
+    if remaining > 0:
+        print("ps3iso: ... and %d more" % remaining, file=sys.stderr)
+    return 1
+
+
 def _command_shell(args: argparse.Namespace) -> int:
     from .shell import Shell, ShellExit
 
@@ -381,6 +557,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             return _command_list(args)
         if args.command == "info":
             return _command_info(args)
+        if args.command == "verify":
+            return _command_verify(args)
         if args.command == "shell":
             return _command_shell(args)
         parser.error("unknown command %r" % args.command)

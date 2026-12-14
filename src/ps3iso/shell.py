@@ -40,7 +40,7 @@ BUILTINS = {
     "forget",
     "delete",
 }
-CLI_COMMANDS = {"extract", "info", "list", "version", "shell"}
+CLI_COMMANDS = {"extract", "info", "list", "verify", "version", "shell"}
 RESERVED = BUILTINS | CLI_COMMANDS
 
 MAX_HISTORY = 1000
@@ -61,9 +61,17 @@ EXTRACT_OPTIONS = [
     "--symlinks",
     "--ignore-space",
     "--require-ps3",
+    "--include",
+    "--exclude",
+    "--manifest",
+    "--verify-manifest",
+    "--retries",
+    "--skip-errors",
+    "--verbose",
     "--no-progress",
     "--json",
 ]
+VERIFY_OPTIONS = ["--manifest", "--quick", "--strict", "--json"]
 SIMPLE_OPTIONS = ["--filesystem", "--json"]
 FILESYSTEM_VALUES = ["auto", "udf", "iso9660"]
 
@@ -691,10 +699,17 @@ class Shell:
     ) -> List[str]:
         if args and args[-1] == "--filesystem":
             return _filter_prefix(FILESYSTEM_VALUES, text)
+        if args and args[-1] in ("--include", "--exclude"):
+            return []
+        if args and args[-1] in ("--manifest", "--verify-manifest"):
+            return self._path_completions(text)
         if text.startswith("-"):
-            options = (
-                EXTRACT_OPTIONS if command == "extract" else SIMPLE_OPTIONS
-            )
+            if command == "extract":
+                options = EXTRACT_OPTIONS
+            elif command == "verify":
+                options = VERIFY_OPTIONS
+            else:
+                options = SIMPLE_OPTIONS
             return _filter_prefix(options, text)
         if command == "extract" and args and args[-1] in ("-o", "--output"):
             return self._path_completions(text, dirs_only=True)
@@ -744,6 +759,7 @@ class Shell:
             "  extract <path> [options]   Extract (same options as the CLI)\n"
             "  info <path>                Show image details\n"
             "  list <path>                List image contents\n"
+            "  verify <dir> --manifest F  Check an extracted folder\n"
             "\n"
             "  cd [dir]   pwd   ls [dir]   clear\n"
             "\n"

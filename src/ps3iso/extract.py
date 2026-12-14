@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import datetime as _dt
+import functools
 import hashlib
+import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -16,20 +20,25 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .errors import ExtractionError, Ps3IsoError, UsageError
+from . import __author__, __version__
+from .errors import ExtractionError, ImageError, Ps3IsoError, UsageError
 from .filesystem import Filesystem, Node
 from .image import resolve_image_path
 from .sfo import parse_sfo
 from .util import (
+    human_duration,
     human_size,
     sanitize_component,
     title_id_from_header,
     unique_name,
 )
 
-_HASH_CHUNK = 1024 * 1024
+_HASH_CHUNK = 4 * 1024 * 1024
 _ZERO_BLOCK = b"\x00" * _HASH_CHUNK
 _MAX_PLAN_DEPTH = 512
+_MANIFEST_FORMAT = "ps3iso-manifest"
+_MANIFEST_VERSION = 1
+_MAX_FAILURES_REPORTED = 100
 
 
 @dataclass
@@ -66,6 +75,10 @@ class ExtractionResult:
     filesystem: str = ""
     warnings: List[str] = field(default_factory=list)
     skipped: int = 0
+    failed: int = 0
+    failures: List[str] = field(default_factory=list)
+    manifest: Optional[Path] = None
+    verified: bool = False
     elapsed: float = 0.0
 
 
@@ -82,6 +95,13 @@ class Options:
     require_ps3: bool = False
     progress: bool = True
     jobs: int = 1
+    include: List[str] = field(default_factory=list)
+    exclude: List[str] = field(default_factory=list)
+    manifest: Optional[str] = None
+    verify_manifest: Optional[str] = None
+    retries: int = 2
+    skip_errors: bool = False
+    verbose: bool = False
 
     def validate(self) -> None:
         if self.force and self.continue_:
@@ -90,6 +110,17 @@ class Options:
             raise UsageError("--jobs must be at least 1")
         if self.jobs > 32:
             self.jobs = 32
+        if self.retries < 0:
+            raise UsageError("--retries cannot be negative")
+        if self.retries > 10:
+            self.retries = 10
+        if self.dry_run and (self.manifest or self.verify_manifest):
+            raise UsageError(
+                "--manifest and --verify-manifest cannot be used with --dry-run"
+            )
+        for pattern in list(self.include) + list(self.exclude):
+            if not pattern or not pattern.strip():
+                raise UsageError("empty --include/--exclude pattern")
 
 
 # ---------------------------------------------------------------------------
@@ -173,10 +204,131 @@ def _safe_symlink_target(link_path: str, target: str) -> Optional[str]:
     return target
 
 
+# ---------------------------------------------------------------------------
+# Selective extraction (include/exclude globs)
+# ---------------------------------------------------------------------------
+
+
+@functools.lru_cache(maxsize=256)
+def _compile_glob(pattern: str):
+    """Compile a shell-style glob for image paths.
+
+    ``*`` and ``?`` stay inside one path component, while ``**`` crosses
+    directory separators.  Patterns without a slash match a file or directory
+    name at any depth, so ``--include '*.bin'`` behaves as users expect.
+    """
+
+    pattern = pattern.strip().replace("\\", "/")
+    while pattern.startswith("./"):
+        pattern = pattern[2:]
+    pattern = pattern.strip("/")
+    if not pattern:
+        return None
+    basename_only = "/" not in pattern
+
+    parts = []
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "*":
+            if index + 1 < len(pattern) and pattern[index + 1] == "*":
+                index += 2
+                if index < len(pattern) and pattern[index] == "/":
+                    parts.append("(?:.*/)?")
+                    index += 1
+                else:
+                    parts.append(".*")
+                continue
+            parts.append("[^/]*")
+        elif char == "?":
+            parts.append("[^/]")
+        elif char == "[":
+            end = index + 1
+            if end < len(pattern) and pattern[end] in "!^":
+                end += 1
+            if end < len(pattern) and pattern[end] == "]":
+                end += 1
+            while end < len(pattern) and pattern[end] != "]":
+                end += 1
+            if end >= len(pattern):
+                parts.append(re.escape(char))
+            else:
+                body = pattern[index + 1 : end]
+                if body.startswith("!"):
+                    body = "^" + body[1:]
+                parts.append("[%s]" % body)
+                index = end
+        else:
+            parts.append(re.escape(char))
+        index += 1
+
+    try:
+        return re.compile("^%s$" % "".join(parts)), basename_only
+    except re.error:
+        # Malformed character ranges such as [z-a] are treated literally.
+        return re.compile("^%s$" % re.escape(pattern)), basename_only
+
+
+class PathFilter:
+    """Apply ``--include``/``--exclude`` globs to relative image paths."""
+
+    def __init__(self, include: List[str], exclude: List[str]) -> None:
+        self.includes = [
+            compiled
+            for compiled in (_compile_glob(item) for item in include)
+            if compiled is not None
+        ]
+        self.excludes = [
+            compiled
+            for compiled in (_compile_glob(item) for item in exclude)
+            if compiled is not None
+        ]
+
+    @property
+    def active(self) -> bool:
+        return bool(self.includes or self.excludes)
+
+    @staticmethod
+    def _matches(patterns, path: str) -> bool:
+        if not patterns:
+            return False
+        name = path.rsplit("/", 1)[-1]
+        for regex, basename_only in patterns:
+            if regex.match(name if basename_only else path):
+                return True
+        return False
+
+    def excluded(self, path: str) -> bool:
+        if not self.excludes:
+            return False
+        parts = path.split("/")
+        for length in range(1, len(parts) + 1):
+            if self._matches(self.excludes, "/".join(parts[:length])):
+                return True
+        return False
+
+    def included(self, path: str) -> bool:
+        if not self.includes:
+            return True
+        parts = path.split("/")
+        # A pattern that selects a directory also selects everything below it.
+        for length in range(1, len(parts) + 1):
+            if self._matches(self.includes, "/".join(parts[:length])):
+                return True
+        return False
+
+    def directly_included(self, path: str) -> bool:
+        if not self.includes:
+            return True
+        return self._matches(self.includes, path)
+
+
 def build_plan(fs: Filesystem, options: Options) -> ExtractionPlan:
     plan = ExtractionPlan()
     inode_paths: Dict[object, str] = {}
     visited: set = set()
+    path_filter = PathFilter(options.include, options.exclude)
+    candidate_directories: List[Tuple[str, Optional[float]]] = []
 
     def walk(node: Node, prefix: str, depth: int) -> None:
         marker = id(node)
@@ -207,22 +359,31 @@ def build_plan(fs: Filesystem, options: Options) -> ExtractionPlan:
                 )
                 plan.skipped += 1
                 continue
-            if kind == "symlink" and not options.symlinks:
-                plan.warnings.append(
-                    "skipping symlink %s (use --symlinks to extract it)"
-                    % ((prefix + "/" + child.name) if prefix else child.name)
-                )
-                plan.skipped += 1
-                continue
 
             name = sanitize_component(child.name)
             name = unique_name(name, used)
             rel = name if not prefix else prefix + "/" + name
 
+            if path_filter.excluded(rel):
+                plan.skipped += 1
+                continue
+
             if kind == "dir":
-                plan.directories.append((rel, child.mtime))
-                plan.dirs += 1
+                # Keep every directory that might lead to a selected file and
+                # prune the rest once the walk is complete.
+                candidate_directories.append((rel, child.mtime))
                 walk(child, rel, depth + 1)
+                continue
+
+            if not path_filter.included(rel):
+                plan.skipped += 1
+                continue
+
+            if kind == "symlink" and not options.symlinks:
+                plan.warnings.append(
+                    "skipping symlink %s (use --symlinks to extract it)" % rel
+                )
+                plan.skipped += 1
                 continue
 
             if kind == "symlink":
@@ -257,6 +418,26 @@ def build_plan(fs: Filesystem, options: Options) -> ExtractionPlan:
                 plan.files += 1
 
     walk(fs.root, "", 0)
+
+    if path_filter.includes:
+        needed: set = set()
+        for entry in plan.entries:
+            parts = entry.path.split("/")[:-1]
+            for length in range(1, len(parts) + 1):
+                needed.add("/".join(parts[:length]))
+        for relative, _mtime in candidate_directories:
+            if path_filter.directly_included(relative):
+                needed.add(relative)
+        kept = [
+            (relative, mtime)
+            for relative, mtime in candidate_directories
+            if relative in needed
+        ]
+    else:
+        kept = candidate_directories
+
+    plan.directories = kept
+    plan.dirs = len(kept)
     plan.directories.append(("", None))
     plan.warnings.extend(fs.warnings)
     return plan
@@ -434,19 +615,43 @@ def _write_all(fd: int, data: bytes) -> None:
         view = view[written:]
 
 
+class _DigestStore:
+    """Thread-safe path -> SHA-256 map used to build manifests."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._values: Dict[str, str] = {}
+
+    def put(self, path: str, digest: Optional[str]) -> None:
+        if digest is None:
+            return
+        with self._lock:
+            self._values[path] = digest
+
+    def get(self, path: str) -> Optional[str]:
+        with self._lock:
+            return self._values.get(path)
+
+
+def _needs_digest(options: Options) -> bool:
+    return bool(options.verify or options.manifest)
+
+
 def _extract_file(
     fs: Filesystem,
     entry: PlanEntry,
     root: Path,
     options: Options,
     progress: "Progress",
+    digests: _DigestStore,
 ) -> None:
     node = entry.node
     destination = root / entry.path
     if entry.link_to is not None:
-        _extract_hardlink(fs, entry, root, options, progress)
+        _extract_hardlink(fs, entry, root, options, progress, digests)
         return
 
+    need_digest = _needs_digest(options)
     if options.continue_ and os.path.lexists(destination):
         try:
             info = os.lstat(destination)
@@ -461,17 +666,20 @@ def _extract_file(
             and stat.S_ISREG(info.st_mode)
             and info.st_size == node.size
         ):
-            if not options.verify:
+            if not need_digest:
                 progress.add(node.size, entry.path, skipped=True)
                 return
-            if _hash_file(destination) == _hash_image_data(fs, node):
+            output_digest = _hash_file(destination)
+            if not options.verify or output_digest == _hash_image_data(fs, node):
+                digests.put(entry.path, output_digest)
                 progress.add(node.size, entry.path, skipped=True)
                 return
+            # A damaged file in --continue mode is rewritten below.
 
     temp = _temp_name(destination)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     fd = -1
-    digest = hashlib.sha256() if options.verify else None
+    digest = hashlib.sha256() if need_digest else None
     cursor = 0
     try:
         fd = os.open(temp, flags, 0o644)
@@ -506,12 +714,17 @@ def _extract_file(
         fd = -1
 
         if options.verify:
-            expected = _hash_image_data(fs, node)
-            if digest is None or digest.hexdigest() != expected:
+            assert digest is not None
+            # Read the finished file back: this catches real write errors,
+            # not just a mismatch between two in-memory copies of the image.
+            actual = _hash_file(temp)
+            if actual != digest.hexdigest():
                 raise ExtractionError(
-                    "verification failed for %s" % entry.path
+                    "verification failed for %s (written data does not match "
+                    "the image)" % entry.path
                 )
 
+        digests.put(entry.path, digest.hexdigest() if digest is not None else None)
         if not options.no_times and node.mtime:
             try:
                 os.utime(temp, (node.mtime, node.mtime))
@@ -539,6 +752,7 @@ def _extract_hardlink(
     root: Path,
     options: Options,
     progress: "Progress",
+    digests: _DigestStore,
 ) -> None:
     assert entry.link_to is not None
     destination = root / entry.path
@@ -557,6 +771,7 @@ def _extract_hardlink(
         and source_info.st_ino == destination_info.st_ino
         and source_info.st_dev == destination_info.st_dev
     ):
+        _record_hardlink_digest(source, entry, options, digests)
         progress.add(0, entry.path, skipped=True)
         return
     if source_info is None:
@@ -583,7 +798,23 @@ def _extract_hardlink(
             except OSError:
                 pass
         raise
+    _record_hardlink_digest(source, entry, options, digests)
     progress.add(0, entry.path)
+
+
+def _record_hardlink_digest(
+    source: Path,
+    entry: PlanEntry,
+    options: Options,
+    digests: _DigestStore,
+) -> None:
+    if not _needs_digest(options):
+        return
+    assert entry.link_to is not None
+    digest = digests.get(entry.link_to)
+    if digest is None:
+        digest = _hash_file(source)
+    digests.put(entry.path, digest)
 
 
 def _extract_symlink(entry: PlanEntry, root: Path, options: Options) -> None:
@@ -609,56 +840,459 @@ def _extract_symlink(entry: PlanEntry, root: Path, options: Options) -> None:
         raise
 
 
+def _extract_file_safe(
+    fs: Filesystem,
+    entry: PlanEntry,
+    root: Path,
+    options: Options,
+    progress: "Progress",
+    digests: _DigestStore,
+) -> Optional[Tuple[str, str]]:
+    """Extract one file, retrying transient failures and optionally skipping."""
+
+    attempts = max(1, options.retries + 1)
+    last_error: Optional[BaseException] = None
+    for attempt in range(attempts):
+        try:
+            _extract_file(fs, entry, root, options, progress, digests)
+            return None
+        except UsageError:
+            raise
+        except (OSError, ImageError) as exc:
+            last_error = exc
+            if attempt + 1 < attempts:
+                time.sleep(min(2.0, 0.1 * (2 ** attempt)))
+                continue
+            break
+        except Ps3IsoError as exc:
+            last_error = exc
+            break
+        except Exception as exc:
+            last_error = exc
+            break
+
+    if options.skip_errors:
+        progress.add(0, entry.path, failed=True)
+        return (entry.path, str(last_error))
+    if last_error is None:  # pragma: no cover - defensive
+        raise ExtractionError("failed to extract %s" % entry.path)
+    raise last_error
+
+
 # ---------------------------------------------------------------------------
 # Progress
 # ---------------------------------------------------------------------------
 
 
 class Progress:
-    def __init__(self, total_files: int, total_bytes: int, enabled: bool):
+    def __init__(
+        self,
+        total_files: int,
+        total_bytes: int,
+        enabled: bool,
+        verbose: bool = False,
+    ):
         self.total_files = total_files
         self.total_bytes = total_bytes
         self.enabled = enabled and total_files > 0
+        self.verbose = verbose
         self.lock = threading.Lock()
         self.files = 0
         self.bytes = 0
+        self.skipped = 0
+        self.failed = 0
         self.started = time.monotonic()
         self._last_render = 0.0
-        self._tty = bool(getattr(sys.stderr, "isatty", lambda: False)())
+        self._tty = bool(getattr(sys.stderr, "isatty", lambda: False)()) and not verbose
         self._dirty = False
 
-    def add(self, count: int, path: str = "", skipped: bool = False) -> None:
+    def add(
+        self,
+        count: int,
+        path: str = "",
+        skipped: bool = False,
+        failed: bool = False,
+    ) -> None:
         with self.lock:
             self.files += 1
             self.bytes += max(0, count)
+            if skipped:
+                self.skipped += 1
+            if failed:
+                self.failed += 1
+            if self.verbose and path:
+                if failed:
+                    status = "FAILED"
+                elif skipped:
+                    status = "skip"
+                else:
+                    status = "write"
+                try:
+                    sys.stderr.write("%-6s %s\n" % (status, path))
+                    sys.stderr.flush()
+                except OSError:
+                    pass
             now = time.monotonic()
             should_render = self.enabled and self._tty and (
-                now - self._last_render >= 0.08 or self.files == self.total_files
+                now - self._last_render >= 0.08
+                or self.files == self.total_files
             )
             if should_render:
                 self._last_render = now
-                elapsed = max(0.001, now - self.started)
-                rate = self.bytes / elapsed
-                label = path
-                if len(label) > 56:
-                    label = "..." + label[-53:]
-                line = "  %d/%d  %s  %s/s  %s" % (
-                    self.files,
-                    self.total_files,
-                    human_size(self.bytes),
-                    human_size(rate),
-                    label,
-                )
-                width = shutil.get_terminal_size((100, 24)).columns
-                sys.stderr.write("\r" + line[: max(0, width - 1)].ljust(width - 1))
-                sys.stderr.flush()
-                self._dirty = True
+                self._render(now, path)
+
+    def _render(self, now: float, path: str) -> None:
+        elapsed = max(0.001, now - self.started)
+        rate = self.bytes / elapsed
+        if self.total_bytes > 0:
+            fraction = min(1.0, self.bytes / self.total_bytes)
+        elif self.total_files:
+            fraction = min(1.0, self.files / self.total_files)
+        else:
+            fraction = 0.0
+        percent = int(fraction * 100)
+        bar_width = 24
+        filled = int(round(fraction * bar_width))
+        bar = "#" * filled + "-" * (bar_width - filled)
+        if self.total_bytes > 0:
+            amount = "%s/%s" % (
+                human_size(self.bytes),
+                human_size(self.total_bytes),
+            )
+        else:
+            amount = human_size(self.bytes)
+        eta = ""
+        if rate > 0 and self.total_bytes > self.bytes:
+            eta = "  ETA %s" % human_duration(
+                (self.total_bytes - self.bytes) / rate
+            )
+        label = path
+        if len(label) > 48:
+            label = "..." + label[-45:]
+        line = "[%s] %3d%%  %s  %s/s%s  %d/%d  %s" % (
+            bar,
+            percent,
+            amount,
+            human_size(rate),
+            eta,
+            self.files,
+            self.total_files,
+            label,
+        )
+        width = shutil.get_terminal_size((100, 24)).columns
+        try:
+            sys.stderr.write("\r" + line[: max(0, width - 1)].ljust(width - 1))
+            sys.stderr.flush()
+            self._dirty = True
+        except OSError:
+            pass
 
     def finish(self) -> None:
         if self._dirty and self._tty:
-            sys.stderr.write("\r" + " " * (shutil.get_terminal_size((100, 24)).columns - 1) + "\r")
-            sys.stderr.flush()
+            try:
+                sys.stderr.write(
+                    "\r"
+                    + " " * (shutil.get_terminal_size((100, 24)).columns - 1)
+                    + "\r"
+                )
+                sys.stderr.flush()
+            except OSError:
+                pass
             self._dirty = False
+
+
+# ---------------------------------------------------------------------------
+# Manifests and verification
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ManifestCheck:
+    ok: bool
+    checked: int = 0
+    files: int = 0
+    dirs: int = 0
+    symlinks: int = 0
+    extra: int = 0
+    errors: List[str] = field(default_factory=list)
+    manifest: Optional[Path] = None
+
+
+def _resolve_aux_path(value: str) -> Path:
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    return path
+
+
+def _utc_now() -> str:
+    return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _build_manifest_payload(
+    *,
+    image_path: str,
+    output: Path,
+    fs: Filesystem,
+    plan: ExtractionPlan,
+    digests: _DigestStore,
+    failed_paths: set,
+    title: Optional[str],
+    title_id: Optional[str],
+) -> dict:
+    entries = []
+    for relative, _mtime in plan.directories:
+        if relative:
+            entries.append({"path": relative, "type": "dir"})
+
+    files = dirs = symlinks = total_bytes = 0
+    for entry in plan.entries:
+        if entry.path in failed_paths:
+            continue
+        if entry.kind == "symlink":
+            entries.append(
+                {
+                    "path": entry.path,
+                    "type": "symlink",
+                    "target": entry.link_target,
+                }
+            )
+            symlinks += 1
+            continue
+        digest = digests.get(entry.path)
+        if digest is None:
+            try:
+                digest = _hash_file(output / entry.path)
+            except OSError:
+                digest = None
+        item = {
+            "path": entry.path,
+            "type": "file",
+            "size": max(0, entry.node.size),
+            "sha256": digest,
+        }
+        if entry.link_to is not None:
+            item["hardlink_of"] = entry.link_to
+        entries.append(item)
+        files += 1
+        total_bytes += max(0, entry.node.size)
+
+    # Count directories that actually survived filtering.
+    dirs = sum(1 for path, _mtime in plan.directories if path)
+    entries.sort(key=lambda item: item["path"])
+    return {
+        "format": _MANIFEST_FORMAT,
+        "version": _MANIFEST_VERSION,
+        "tool": "ps3iso %s" % __version__,
+        "author": __author__,
+        "created": _utc_now(),
+        "image": str(image_path),
+        "output": str(output),
+        "filesystem": fs.fs_type,
+        "title": title,
+        "title_id": title_id,
+        "summary": {
+            "files": files,
+            "directories": dirs,
+            "symlinks": symlinks,
+            "bytes": total_bytes,
+        },
+        "entries": entries,
+    }
+
+
+def write_manifest(
+    manifest_path: str,
+    *,
+    image_path: str,
+    output: Path,
+    fs: Filesystem,
+    plan: ExtractionPlan,
+    digests: _DigestStore,
+    failures: List[Tuple[str, str]],
+    title: Optional[str] = None,
+    title_id: Optional[str] = None,
+) -> Path:
+    target = _resolve_aux_path(manifest_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = _build_manifest_payload(
+        image_path=image_path,
+        output=output,
+        fs=fs,
+        plan=plan,
+        digests=digests,
+        failed_paths={path for path, _message in failures},
+        title=title,
+        title_id=title_id,
+    )
+    text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    temporary = target.with_name(
+        ".%s.ps3iso-tmp-%s" % (target.name, uuid.uuid4().hex[:8])
+    )
+    try:
+        with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, target)
+    except Exception:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+    return target
+
+
+def _safe_manifest_path(value: str) -> Optional[str]:
+    if not value or "\x00" in value:
+        return None
+    value = value.replace("\\", "/")
+    if value.startswith("/"):
+        return None
+    if len(value) >= 2 and value[1] == ":" and value[0].isalpha():
+        return None
+    parts = []
+    for part in value.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            return None
+        parts.append(part)
+    return "/".join(parts)
+
+
+def _actual_paths(root: Path) -> set:
+    actual = set()
+    for directory, dirnames, filenames in os.walk(root, followlinks=False):
+        # os.walk does not descend into symlinked directories, but they are
+        # recorded in dirnames and included here.
+        for name in list(dirnames) + list(filenames):
+            full = os.path.join(directory, name)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            if rel and rel != ".":
+                actual.add(rel)
+    return actual
+
+
+def verify_manifest(
+    output: str | Path,
+    manifest_path: str | Path,
+    *,
+    quick: bool = False,
+    strict: bool = False,
+) -> ManifestCheck:
+    """Check an extracted folder against a manifest written by ``--manifest``."""
+
+    output_path = Path(output).expanduser()
+    manifest_file = Path(manifest_path).expanduser()
+    try:
+        text = manifest_file.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ExtractionError(
+            "cannot read manifest %s: %s" % (manifest_file, exc)
+        ) from exc
+    try:
+        payload = json.loads(text)
+    except ValueError as exc:
+        raise ExtractionError(
+            "manifest %s is not valid JSON: %s" % (manifest_file, exc)
+        ) from exc
+    if not isinstance(payload, dict) or not isinstance(
+        payload.get("entries"), list
+    ):
+        raise ExtractionError(
+            "manifest %s does not contain an entries list" % manifest_file
+        )
+    if not output_path.exists():
+        raise ExtractionError("output directory does not exist: %s" % output_path)
+    if not output_path.is_dir():
+        raise ExtractionError("output is not a directory: %s" % output_path)
+
+    check = ManifestCheck(ok=True, manifest=manifest_file)
+    expected: set = set()
+    for raw in payload["entries"]:
+        if not isinstance(raw, dict):
+            check.errors.append("manifest contains a non-object entry")
+            continue
+        original = raw.get("path")
+        if not isinstance(original, str):
+            check.errors.append("manifest entry has no path")
+            continue
+        relative = _safe_manifest_path(original)
+        if relative is None:
+            check.errors.append("unsafe manifest path: %r" % original)
+            continue
+        if relative in expected:
+            check.errors.append("duplicate manifest path: %s" % relative)
+            continue
+        expected.add(relative)
+        target = output_path.joinpath(*relative.split("/"))
+        kind = raw.get("type", "file")
+        check.checked += 1
+
+        if kind == "dir":
+            check.dirs += 1
+            if not target.is_dir() or target.is_symlink():
+                check.errors.append("missing directory: %s" % relative)
+            continue
+
+        if kind == "symlink":
+            check.symlinks += 1
+            if not target.is_symlink():
+                check.errors.append("missing symlink: %s" % relative)
+                continue
+            try:
+                actual_target = os.readlink(target)
+            except OSError as exc:
+                check.errors.append("cannot read symlink %s: %s" % (relative, exc))
+                continue
+            if actual_target != raw.get("target"):
+                check.errors.append(
+                    "symlink target mismatch: %s (expected %r, found %r)"
+                    % (relative, raw.get("target"), actual_target)
+                )
+            continue
+
+        if kind != "file":
+            check.errors.append(
+                "unknown entry type %r for %s" % (kind, relative)
+            )
+            continue
+
+        check.files += 1
+        try:
+            info = os.lstat(target)
+        except OSError:
+            check.errors.append("missing file: %s" % relative)
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            check.errors.append("not a regular file: %s" % relative)
+            continue
+        expected_size = raw.get("size")
+        if isinstance(expected_size, int) and info.st_size != expected_size:
+            check.errors.append(
+                "size mismatch: %s (expected %d, found %d)"
+                % (relative, expected_size, info.st_size)
+            )
+            continue
+        expected_hash = raw.get("sha256")
+        if not quick and isinstance(expected_hash, str) and expected_hash:
+            try:
+                actual_hash = _hash_file(target)
+            except OSError as exc:
+                check.errors.append("cannot read %s: %s" % (relative, exc))
+                continue
+            if actual_hash.lower() != expected_hash.lower():
+                check.errors.append("checksum mismatch: %s" % relative)
+
+    actual = _actual_paths(output_path)
+    check.extra = len(actual - expected)
+    if strict and check.extra:
+        check.errors.append("%d file(s) not listed in the manifest" % check.extra)
+
+    check.ok = not check.errors
+    return check
 
 
 # ---------------------------------------------------------------------------
@@ -781,7 +1415,7 @@ def extract(
             _create_directories(
                 fs, extract_root, plan, options, allow_existing=options.continue_
             )
-            _extract_entries(
+            failures, digests = _extract_entries(
                 fs, extract_root, plan, options
             )
             _apply_directory_times(extract_root, plan, options)
@@ -798,10 +1432,39 @@ def extract(
                     shutil.rmtree(temp_root, ignore_errors=True)
                 raise
 
+        manifest_path: Optional[Path] = None
+        if options.manifest:
+            manifest_path = write_manifest(
+                options.manifest,
+                image_path=image_path,
+                output=output,
+                fs=fs,
+                plan=plan,
+                digests=digests,
+                failures=failures,
+                title=title,
+                title_id=title_id,
+            )
+
+        verified = False
+        if options.verify_manifest:
+            check = verify_manifest(output, options.verify_manifest)
+            verified = check.ok
+            if not check.ok:
+                details = "; ".join(check.errors[:5])
+                if len(check.errors) > 5:
+                    details += "; and %d more" % (len(check.errors) - 5)
+                raise ExtractionError(
+                    "manifest verification failed: %s" % details
+                )
+
         elapsed = time.monotonic() - started
         warnings = list(plan.warnings)
         if len(warnings) < len(fs.warnings):
             warnings = list(fs.warnings)
+        failure_messages = [
+            "%s: %s" % (path, message) for path, message in failures
+        ]
         return ExtractionResult(
             output=output,
             files=plan.files,
@@ -813,6 +1476,10 @@ def extract(
             filesystem=fs.fs_type,
             warnings=warnings,
             skipped=plan.skipped,
+            failed=len(failures),
+            failures=failure_messages,
+            manifest=manifest_path,
+            verified=verified,
             elapsed=elapsed,
         )
     finally:
@@ -841,15 +1508,16 @@ def _extract_entries(
     root: Path,
     plan: ExtractionPlan,
     options: Options,
-) -> None:
+) -> Tuple[List[Tuple[str, str]], _DigestStore]:
     progress = Progress(
         plan.files + plan.hardlinks + plan.symlinks,
         plan.total_bytes,
         options.progress,
+        verbose=options.verbose,
     )
-    file_entries = [
-        entry for entry in plan.entries if entry.link_to is None
-    ]
+    digests = _DigestStore()
+    failures: List[Tuple[str, str]] = []
+    file_entries = [entry for entry in plan.entries if entry.link_to is None]
     link_entries = [entry for entry in plan.entries if entry.link_to is not None]
 
     files = [entry for entry in file_entries if entry.kind == "file"]
@@ -857,27 +1525,56 @@ def _extract_entries(
     try:
         if options.jobs <= 1 or len(files) <= 1:
             for entry in files:
-                _extract_file(fs, entry, root, options, progress)
+                failure = _extract_file_safe(
+                    fs, entry, root, options, progress, digests
+                )
+                if failure is not None:
+                    failures.append(failure)
         else:
             with ThreadPoolExecutor(max_workers=options.jobs) as pool:
                 futures = [
-                    pool.submit(_extract_file, fs, entry, root, options, progress)
+                    pool.submit(
+                        _extract_file_safe,
+                        fs,
+                        entry,
+                        root,
+                        options,
+                        progress,
+                        digests,
+                    )
                     for entry in files
                 ]
                 for future in as_completed(futures):
                     try:
-                        future.result()
+                        failure = future.result()
                     except Exception:
                         for pending in futures:
                             pending.cancel()
                         raise
+                    if failure is not None:
+                        failures.append(failure)
         for entry in symlinks:
-            _extract_symlink(entry, root, options)
-            progress.add(0, entry.path)
+            try:
+                _extract_symlink(entry, root, options)
+            except UsageError:
+                raise
+            except (OSError, Ps3IsoError) as exc:
+                if not options.skip_errors:
+                    raise
+                failures.append((entry.path, str(exc)))
+                progress.add(0, entry.path, failed=True)
+            else:
+                progress.add(0, entry.path)
         for entry in link_entries:
-            _extract_hardlink(fs, entry, root, options, progress)
+            failure = _extract_file_safe(
+                fs, entry, root, options, progress, digests
+            )
+            if failure is not None:
+                failures.append(failure)
     finally:
         progress.finish()
+    failures.sort()
+    return failures, digests
 
 
 def _apply_directory_times(

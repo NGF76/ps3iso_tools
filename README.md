@@ -76,6 +76,46 @@ ps3iso list GAME.iso --json
 ps3iso GAME.iso -o GAME_NAME --json
 ```
 
+### Powerful extraction
+
+Extract only part of a game with repeatable `--include` / `--exclude` glob
+patterns. `*` stays inside one folder, `**` crosses folders, and a pattern
+without a slash matches names at any depth:
+
+```sh
+# Only the game data and metadata
+ps3iso GAME.iso -o GAME --include 'PS3_GAME/**' --include 'PS3_DISC.SFB'
+
+# Everything except videos and the update payload
+ps3iso GAME.iso -o GAME --exclude 'PS3_GAME/USRDIR/movies/**' --exclude 'PS3_UPDATE/**'
+
+# Only files with a given name/extension anywhere in the image
+ps3iso GAME.iso -o GAME --include '*.sfo' --include '*.bin'
+```
+
+Create a SHA-256 manifest during extraction, then verify the folder at any
+time (useful for long-term backups, copying to another disk or checking for
+bit rot):
+
+```sh
+ps3iso GAME.iso -o GAME --manifest GAME.manifest.json
+
+# Full verification, including SHA-256 hashes
+ps3iso verify GAME --manifest GAME.manifest.json
+
+# Quick check (types and sizes only) or strict (no unlisted files)
+ps3iso verify GAME --manifest GAME.manifest.json --quick
+ps3iso verify GAME --manifest GAME.manifest.json --strict
+```
+
+The output path is read from the manifest when omitted. During extraction,
+`--verify` hashes the finished file on disk and compares it with the image data,
+`--continue` resumes an interrupted extraction (combine it with `--verify` to
+re-check existing files), and transient I/O errors are retried automatically
+(`--retries`, default 2). Use `--skip-errors` to keep
+going when individual files fail and `--verbose` to print every processed file.
+The progress bar shows the percentage, bytes, current speed and ETA.
+
 ### Interactive shell
 
 Run `ps3iso` with no arguments (or `ps3iso shell`) to open an CLI-style
@@ -95,7 +135,7 @@ ps3iso [~]> saved
 
 Shell commands:
 
-* `extract`, `info`, `list` — the normal commands (all options work)
+* `extract`, `info`, `list`, `verify` — the normal commands (all options work)
 * `<path>` — a bare path is a shortcut for `extract`
 * `cd [dir]`, `pwd`, `ls [dir]`, `clear`
 * `save [--force] <name> <command...>` — save a command
@@ -139,21 +179,31 @@ ps3iso shell < my-commands.txt
 | `-f, --force` | Replace an existing output directory (old data is removed only after a successful extraction). |
 | `--continue` | Resume into an existing output directory, skipping files that are already complete. |
 | `-j, --jobs N` | Number of files written in parallel (default: up to 4). |
-| `--verify` | Compare every extracted file with the image data using SHA-256. |
+| `--verify` | Hash every finished file on disk and compare it with the image data using SHA-256. |
 | `--dry-run` | Show what would be extracted; write nothing. |
 | `--keep-partial` | Keep the temporary directory when extraction fails. |
 | `--no-times` | Do not restore modification times. |
 | `--symlinks` | Recreate symlinks; absolute and escaping targets are skipped. |
+| `--include GLOB` | Extract only matching paths (repeatable). |
+| `--exclude GLOB` | Skip matching paths and their subfolders (repeatable). |
+| `--manifest FILE` | Write a JSON manifest with sizes and SHA-256 hashes. |
+| `--verify-manifest FILE` | Check the extracted folder against an existing manifest. |
+| `--retries N` | Retry transient read/write errors N times (default: 2). |
+| `--skip-errors` | Continue when individual files cannot be extracted. |
+| `-v, --verbose` | Print each file as it is written, skipped or failed. |
 | `--ignore-space` | Skip the free-space check. |
 | `--require-ps3` | Fail unless the image looks like a PS3 game. |
-| `--no-progress` | Disable the progress display. |
+| `--no-progress` | Disable the progress bar (percentage, speed and ETA). |
 | `--json` | Print a JSON result instead of a summary. |
 | `--filesystem auto\|udf\|iso9660` | Filesystem reader to use (default: `auto`). |
 
 By default the extractor writes to a temporary sibling directory and atomically
 renames it into place after every file has been written. A failed extraction
 does not leave a half-written output directory behind unless `--keep-partial`
-is used. Add `--verify` to compare each file with the image data using SHA-256.
+is used. Add `--verify` to hash each finished file and compare it with the image
+data using SHA-256. With `--skip-errors`, files that still fail are reported,
+the rest of the image is extracted, and the command exits with status 1 so
+scripts can detect an incomplete result.
 
 ## Typical output
 

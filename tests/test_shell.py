@@ -189,6 +189,19 @@ class ShellTests(unittest.TestCase):
         self.assertIn("--filesystem", matches)
 
         matches = self.shell._completions_for(
+            ["extract", "game.iso"], "--in"
+        )
+        self.assertIn("--include", matches)
+
+        matches = self.shell._completions_for([], "ver")
+        self.assertIn("verify", matches)
+
+        matches = self.shell._completions_for(
+            ["verify", "folder"], "--qu"
+        )
+        self.assertIn("--quick", matches)
+
+        matches = self.shell._completions_for(
             ["extract", "game.iso", "--filesystem"], ""
         )
         self.assertEqual(matches, ["auto", "udf", "iso9660"])

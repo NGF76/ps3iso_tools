@@ -120,6 +120,79 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertIn("ps3iso: error:", err)
 
+    def test_selective_extract_manifest_and_verify(self):
+        output = self.tmp / "selected-out"
+        manifest = self.tmp / "selected.json"
+        code, out, err = self.run_cli(
+            "extract",
+            str(self.iso),
+            "-o",
+            str(output),
+            "--include",
+            "PS3_GAME/PARAM.SFO",
+            "--manifest",
+            str(manifest),
+            "--no-progress",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue((output / "PS3_GAME/PARAM.SFO").is_file())
+        self.assertFalse((output / "PS3_GAME/USRDIR").exists())
+        self.assertTrue(manifest.is_file())
+        self.assertIn("Manifest:", out)
+
+        code, out, err = self.run_cli(
+            "verify", "--manifest", str(manifest), "--json"
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["files"], 1)
+
+        # Changing a file without changing its size is caught by the hash.
+        target = output / "PS3_GAME/PARAM.SFO"
+        data = bytearray(target.read_bytes())
+        data[0] ^= 0xFF
+        target.write_bytes(bytes(data))
+        code, out, err = self.run_cli("verify", str(output), "--manifest", str(manifest))
+        self.assertEqual(code, 1)
+        self.assertIn("checksum mismatch", err)
+
+    def test_extract_verify_manifest_option(self):
+        output = self.tmp / "verified-out"
+        manifest = self.tmp / "verified.json"
+        code, out, err = self.run_cli(
+            "extract",
+            str(self.iso),
+            "-o",
+            str(output),
+            "--manifest",
+            str(manifest),
+            "--verify-manifest",
+            str(manifest),
+            "--no-progress",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue(json.loads(manifest.read_text(encoding="utf-8"))["entries"])
+
+    def test_extract_json_reports_new_fields(self):
+        output = self.tmp / "json-new"
+        code, out, err = self.run_cli(
+            "extract",
+            str(self.iso),
+            "-o",
+            str(output),
+            "--exclude",
+            "PS3_GAME/USRDIR/**",
+            "--json",
+            "--no-progress",
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["failed"], 0)
+        self.assertFalse(payload["verified"])
+        self.assertIsNone(payload["manifest"])
+        self.assertGreater(payload["skipped"], 0)
+
     def test_force_and_continue_conflict(self):
         code, _out, err = self.run_cli(
             "extract",
