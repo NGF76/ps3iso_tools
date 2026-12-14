@@ -10,7 +10,7 @@ import traceback
 from pathlib import Path
 from typing import List, Optional
 
-from . import __version__
+from . import __author__, __version__
 from .errors import Ps3IsoError
 from .extract import (
     Options,
@@ -42,11 +42,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ps3iso",
         description="Extract PlayStation 3 game ISO images into normal folders.",
+        epilog="Developed by %s." % __author__,
     )
     parser.add_argument(
         "--version",
         action="version",
-        version="ps3iso %s" % __version__,
+        version="ps3iso %s (developed by %s)" % (__version__, __author__),
     )
     subparsers = parser.add_subparsers(dest="command", metavar="COMMAND")
 
@@ -337,7 +338,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.print_help()
         return 0
     if args.command == "version":
-        print("ps3iso %s" % __version__)
+        print("ps3iso %s (developed by %s)" % (__version__, __author__))
         return 0
 
     try:

@@ -1,5 +1,7 @@
 # ps3iso
 
+**Developed by NGF76**
+
 A robust command-line tool that extracts PlayStation 3 game ISO images into a
 normal folder. It is written in pure Python 3 and needs no external programs,
 no root privileges and no FUSE mount.
@@ -148,6 +150,10 @@ PYTHONPATH=src python3 -m unittest tests.test_udfkit_integration -v
   not supported.
 * ISO9660 images with logical block sizes other than 2048 bytes are rejected.
 
+## Developer
+
+Developed by **NGF76**.
+
 ## License
 
-MIT. See `LICENSE`.
+MIT © 2026 NGF76. See `LICENSE`.

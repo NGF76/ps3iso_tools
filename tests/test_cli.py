@@ -36,6 +36,7 @@ class CliTests(unittest.TestCase):
         code, out, _err = self.run_cli("version")
         self.assertEqual(code, 0)
         self.assertIn(__version__, out)
+        self.assertIn("NGF76", out)
 
     def test_info_json(self):
         code, out, _err = self.run_cli("info", str(self.iso), "--json")
