@@ -1,0 +1,37 @@
+I checked your exact file with the tool. It's a real decrypted PS3 disc image:
+Filesystem:  UDF (2.50)
+Volume:      BLUR
+Title:       Blur
+Title ID:    BLUS30295
+Contents:    140 files, 33 directories
+Data size:   6.25 GiB
+So it is fully supported. (While checking it I also found and fixed a bug in PARAM.SFO parsing — retail SFOs use format 0x0204 for text, which the tool previously decoded as UTF-16; the title now reads correctly.)
+Commands to type
+The simplest way — no installation needed, run it from the project directory:
+cd /home/ngf/Desktop/ps3iso_tools
+
+# Optional: inspect first
+PYTHONPATH=src python3 -m ps3iso info "$HOME/Desktop/Blur (USA) (EnFr)/Blur (USA) (En,Fr).iso"
+
+# Extract to ~/Desktop/Blur
+PYTHONPATH=src python3 -m ps3iso extract \
+  "$HOME/Desktop/Blur (USA) (EnFr)/Blur (USA) (En,Fr).iso" \
+  -o "$HOME/Desktop/Blur" --verify
+Notes:
+- Quote the path because it contains spaces and parentheses.
+- -o picks the output folder. Without it, the tool creates Blur (USA) (En,Fr)/ next to the ISO.
+- --verify re-reads each file and compares SHA-256 (slower but a good check on a first big extraction). Drop it to go faster.
+- It needs about 6.3 GB free; you have 38 GB, so that's fine.
+- Progress is shown automatically; add --no-progress if you don't want it.
+- When it finishes you'll have ~/Desktop/Blur/PS3_GAME/, PS3_DISC.SFB, etc. — the disc root contents.
+I already validated it on your file with a dry run:
+Would extract 140 files, 33 directories into ...
+Data size: 6.25 GiB
+Optional: install the ps3iso command
+If you'd rather type just ps3iso instead of PYTHONPATH=src python3 -m ps3iso:
+cd /home/ngf/Desktop/ps3iso_tools
+python3 -m venv .venv
+.venv/bin/pip install .
+.venv/bin/ps3iso extract "$HOME/Desktop/Blur (USA) (EnFr)/Blur (USA) (En,Fr).iso" -o "$HOME/Desktop/Blur"
+(Use .venv/bin/ps3iso, or activate the venv with source .venv/bin/activate first.)
+Want me to run the full extraction for you now? It should take a few minutes and will write ~6.3 GB to ~/Desktop/Blur.

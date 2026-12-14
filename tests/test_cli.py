@@ -1,0 +1,137 @@
+"""End-to-end tests for the command-line interface."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from ps3iso import __version__
+from ps3iso.cli import main
+
+from tests.iso_builder import build_ps3_iso
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.iso = self.tmp / "cli-game.iso"
+        self.iso.write_bytes(build_ps3_iso())
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def run_cli(self, *args):
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = main(list(args))
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_version(self):
+        code, out, _err = self.run_cli("version")
+        self.assertEqual(code, 0)
+        self.assertIn(__version__, out)
+
+    def test_info_json(self):
+        code, out, _err = self.run_cli("info", str(self.iso), "--json")
+        self.assertEqual(code, 0)
+        info = json.loads(out)
+        self.assertEqual(info["filesystem"], "ISO9660 (Joliet)")
+        self.assertEqual(info["title"], "Test Game")
+        self.assertEqual(info["title_id"], "BCUS00001")
+        self.assertEqual(info["files"], 8)
+        self.assertEqual(info["dirs"], 3)
+
+    def test_list_json(self):
+        code, out, _err = self.run_cli("list", str(self.iso), "--json")
+        self.assertEqual(code, 0)
+        payload = json.loads(out)
+        paths = {entry["path"] for entry in payload["entries"]}
+        self.assertIn("PS3_GAME/PARAM.SFO", paths)
+        self.assertIn("PS3_GAME/USRDIR/café.txt", paths)
+
+    def test_extract_and_shortcut(self):
+        output = self.tmp / "cli-out"
+        code, out, err = self.run_cli(
+            "extract", str(self.iso), "-o", str(output), "--no-progress"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("Test Game", out)
+        self.assertTrue((output / "PS3_GAME/PARAM.SFO").is_file())
+
+        shortcut = self.tmp / "shortcut"
+        code, _out, err = self.run_cli(
+            str(self.iso), "-o", str(shortcut), "--no-progress"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue((shortcut / "PS3_DISC.SFB").is_file())
+
+    def test_extract_json(self):
+        output = self.tmp / "cli-json"
+        code, out, err = self.run_cli(
+            "extract",
+            str(self.iso),
+            "-o",
+            str(output),
+            "--json",
+            "--no-progress",
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["output"], str(output))
+        self.assertEqual(payload["files"], 8)
+        self.assertEqual(payload["title"], "Test Game")
+        self.assertTrue((output / "PS3_GAME/PARAM.SFO").is_file())
+
+    def test_dry_run_writes_nothing(self):
+        output = self.tmp / "dry-run"
+        code, out, err = self.run_cli(
+            "extract", str(self.iso), "-o", str(output), "--dry-run", "--no-progress"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("Would extract", out)
+        self.assertFalse(output.exists())
+
+    def test_directory_input(self):
+        # The folder contains exactly one ISO, so naming the ISO is optional.
+        code, out, err = self.run_cli("info", str(self.tmp), "--json")
+        self.assertEqual(code, 0, err)
+        info = json.loads(out)
+        self.assertEqual(info["title"], "Test Game")
+        self.assertTrue(info["image"].endswith("cli-game.iso"))
+
+        output = self.tmp / "folder-out"
+        code, out, err = self.run_cli(
+            str(self.tmp), "-o", str(output), "--no-progress"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue((output / "PS3_GAME/PARAM.SFO").is_file())
+
+    def test_errors_are_reported(self):
+        code, _out, err = self.run_cli(
+            "info", str(self.tmp / "missing.iso")
+        )
+        self.assertEqual(code, 3)
+        self.assertIn("ps3iso: error:", err)
+
+    def test_force_and_continue_conflict(self):
+        code, _out, err = self.run_cli(
+            "extract",
+            str(self.iso),
+            "-o",
+            str(self.tmp / "x"),
+            "--force",
+            "--continue",
+            "--no-progress",
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("cannot be used together", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

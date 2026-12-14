@@ -1,0 +1,38 @@
+
+
+1. ps3iso is now a normal command in your shell
+
+Your shell is fish, so I added a small function at ~/.config/fish/functions/ps3iso.fish that points to the project. It's picked up automatically. So instead of:
+
+cd /home/ngf/Desktop/ps3iso_tools
+PYTHONPATH=src python3 -m ps3iso extract "/home/ngf/Desktop/Blur (USA) (EnFr)/Blur (USA) (En,Fr).iso"
+you can just type:
+
+ps3iso "/home/ngf/Desktop/Blur (USA) (EnFr)"
+
+2. You can pass the folder instead of the ISO file
+The tool now finds the single .iso inside the folder for you (also works for info and list). So the simplest forms are:
+
+ps3iso "$HOME/Desktop/Blur (USA) (EnFr)"
+
+or from inside the game folder:
+
+cd "$HOME/Desktop/Blur (USA) (EnFr)"
+ps3iso .
+
+It extracts into Blur (USA) (En,Fr)/ next to the ISO, same as before.
+
+Other useful short forms:
+
+ps3iso info "$HOME/Desktop/Blur (USA) (EnFr)"      # inspect
+ps3iso list "$HOME/Desktop/Blur (USA) (EnFr)"      # list files
+ps3iso "path/to/game.iso" -o "path/to/Output"       # choose output folder
+
+Notes:
+
+- ps3iso <path> is automatically treated as extract; you don't need to type extract.
+- Since you already extracted Blur, re-running it will refuse to overwrite the existing folder; add --force only if you really want to redo it.
+- If the folder ever contains two ISOs, the tool will list them and ask you to pass one explicitly.
+- I tested this against your actual Blur image: folder detection, info, list, and a dry-run extraction all work. The test suite is now 48 tests, all passing.
+
+If you later move the ps3iso_tools folder, update the path in ~/.config/fish/functions/ps3iso.fish.

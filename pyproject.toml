@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ps3iso-tools"
+version = "0.1.0"
+description = "Robust command-line extractor for PS3 game ISO images (UDF 2.50 and ISO9660/Joliet)"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "ps3iso-tools contributors" }]
+keywords = ["ps3", "iso", "udf", "iso9660", "extract", "playstation"]
+classifiers = [
+    "Environment :: Console",
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Topic :: Utilities",
+]
+
+[project.scripts]
+ps3iso = "ps3iso.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+ps3iso = ["py.typed"]
