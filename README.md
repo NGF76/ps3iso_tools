@@ -76,6 +76,61 @@ ps3iso list GAME.iso --json
 ps3iso GAME.iso -o GAME_NAME --json
 ```
 
+### Interactive shell
+
+Run `ps3iso` with no arguments (or `ps3iso shell`) to open an AI-CLI-style
+prompt with command history and saved commands:
+
+```text
+$ ps3iso
+ps3iso 0.1.0 (developed by NGF76)
+Interactive PS3 ISO shell. Tab completes commands, saved names,
+options and paths; Ctrl+R searches history. Type help or exit.
+
+ps3iso [~]> save blur /games/Blur
+Saved blur: /games/Blur
+ps3iso [~]> blur --dry-run
+ps3iso [~]> saved
+```
+
+Shell commands:
+
+* `extract`, `info`, `list` — the normal commands (all options work)
+* `<path>` — a bare path is a shortcut for `extract`
+* `cd [dir]`, `pwd`, `ls [dir]`, `clear`
+* `save [--force] <name> <command...>` — save a command
+* `saved`, `run <name> [args...]`, `forget <name>` — manage saved commands
+* `history [N]`, `history export <file>`, `history clear`
+* `help`, `exit` / `quit`
+
+Typing the name of a saved command runs it, so the example above can be
+repeated later with just `blur`. `$VARIABLES` and `~` are expanded like in a
+normal shell.
+
+Tab completion works for command names, saved commands, options, and file
+paths; press Tab twice to see all matches. `Ctrl+R` searches history, and a
+misspelled command gets a “did you mean …?” hint.
+
+Everything you type is remembered:
+
+* History: `~/.local/state/ps3iso/history` (last 1000 commands, arrow-key
+  recall; configurable through `XDG_STATE_HOME`)
+* Saved commands: `~/.config/ps3iso/commands.json` (or `XDG_CONFIG_HOME`)
+
+Run a single shell command without entering the prompt, or disable history:
+
+```sh
+ps3iso shell -c 'saved'
+ps3iso shell --no-history
+```
+
+Piped input is supported too, so a list of commands can be replayed from a
+file:
+
+```sh
+ps3iso shell < my-commands.txt
+```
+
 ### Extraction options
 
 | Option | Meaning |

@@ -22,7 +22,7 @@ from .filesystem import open_filesystem
 from .image import resolve_image_path
 from .util import human_duration, human_size
 
-_COMMANDS = {"extract", "list", "info", "version"}
+_COMMANDS = {"extract", "list", "info", "version", "shell"}
 
 
 def _default_jobs() -> int:
@@ -167,6 +167,23 @@ def _build_parser() -> argparse.ArgumentParser:
         "version",
         help="print the version",
         description="Print the ps3iso version.",
+    )
+
+    shell_parser = subparsers.add_parser(
+        "shell",
+        help="start the interactive shell",
+        description="Start an interactive shell with saved commands and history.",
+    )
+    shell_parser.add_argument(
+        "-c",
+        "--command",
+        dest="shell_command",
+        help="run one shell command and exit",
+    )
+    shell_parser.add_argument(
+        "--no-history",
+        action="store_true",
+        help="do not load or save command history",
     )
     return parser
 
@@ -322,6 +339,18 @@ def _command_info(args: argparse.Namespace) -> int:
         fs.close()
 
 
+def _command_shell(args: argparse.Namespace) -> int:
+    from .shell import Shell, ShellExit
+
+    shell = Shell(no_history=args.no_history)
+    try:
+        if args.shell_command is not None:
+            return shell.execute(args.shell_command)
+        return shell.run()
+    except ShellExit as exc:
+        return exc.code
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
     # Allow ``ps3iso game.iso`` as a shortcut for ``ps3iso extract game.iso``.
@@ -335,6 +364,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return int(exc.code or 0)
 
     if args.command is None:
+        if sys.stdin.isatty():
+            from .shell import main as shell_main
+
+            return shell_main()
         parser.print_help()
         return 0
     if args.command == "version":
@@ -348,6 +381,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             return _command_list(args)
         if args.command == "info":
             return _command_info(args)
+        if args.command == "shell":
+            return _command_shell(args)
         parser.error("unknown command %r" % args.command)
         return 2
     except Ps3IsoError as exc:
