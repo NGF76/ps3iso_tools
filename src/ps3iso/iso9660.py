@@ -163,6 +163,11 @@ class IsoVolume(Filesystem):
         for extent in node.extents:
             chunks.append(self._read_extent(extent))
         data = b"".join(chunks)
+        if len(data) < node.size:
+            raise CorruptImageError(
+                "directory %r is shorter than its declared size"
+                % (node.name or "/")
+            )
         return data[: node.size]
 
     def _decode_name(self, raw: bytes) -> str:
@@ -276,7 +281,7 @@ class IsoVolume(Filesystem):
                 pos = ((pos // self.block_size) + 1) * self.block_size
                 continue
             if length < 34 or pos + length > len(data):
-                self.warnings.append("truncated ISO9660 directory record")
+                self.warn("truncated ISO9660 directory record")
                 break
             record = data[pos : pos + length]
             pos += length
@@ -303,13 +308,11 @@ class IsoVolume(Filesystem):
                 continue
 
             if unit_size or gap:
-                self.warnings.append(
-                    "skipping interleaved ISO9660 file %r" % name
-                )
+                self.warn("skipping interleaved ISO9660 file %r" % name)
                 continue
 
             if multi and is_dir:
-                self.warnings.append(
+                self.warn(
                     "ignoring multi-extent flag on directory %r" % name
                 )
                 multi = False
@@ -351,9 +354,7 @@ class IsoVolume(Filesystem):
             return node._children
         key = tuple((e.lba, e.length) for e in node.extents)
         if key in self._dir_loading:
-            self.warnings.append(
-                "directory loop detected at %r" % (node.name or "/")
-            )
+            self.warn("directory loop detected at %r" % (node.name or "/"))
             return []
         if key in self._dir_cache:
             node._children = self._dir_cache[key]
@@ -381,24 +382,28 @@ class IsoVolume(Filesystem):
             length = min(extent.length, node.size - offset)
             position = extent.lba * self.block_size
             if position + length > self.image.size:
-                self.warnings.append(
-                    "extent for %r extends beyond the image" % node.name
+                raise CorruptImageError(
+                    "extent for %r extends beyond the image"
+                    % (node.name or "/")
                 )
-                length = max(0, self.image.size - position)
             remaining = length
             while remaining:
                 piece = min(remaining, chunk_size)
                 data = self.image.pread(position, piece)
-                if not data:
-                    break
+                if len(data) != piece:
+                    raise CorruptImageError(
+                        "truncated file data for %r at offset %d"
+                        % (node.name or "/", offset)
+                    )
                 yield Segment(offset, len(data), data)
                 offset += len(data)
                 position += len(data)
                 remaining -= len(data)
-            if remaining:
-                break
         if offset < node.size:
-            yield Segment(offset, node.size - offset, None)
+            raise CorruptImageError(
+                "file data for %r is %d bytes shorter than its declared size"
+                % (node.name or "/", node.size - offset)
+            )
 
     # -- details ------------------------------------------------------------
 

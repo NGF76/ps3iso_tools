@@ -127,7 +127,8 @@ The output path is read from the manifest when omitted. During extraction,
 `--verify` hashes the finished file on disk and compares it with the image data,
 `--continue` resumes an interrupted extraction (combine it with `--verify` to
 re-check existing files), and transient I/O errors are retried automatically
-(`--retries`, default 2). Use `--skip-errors` to keep
+(`--retries`, default 2). Verification hashes unique files in parallel and
+hashes hard links only once. Use `--skip-errors` to keep
 going when individual files fail and `--verbose` to print every processed file.
 The progress bar shows the percentage, bytes, current speed, ETA, file count
 and the current file name; it is drawn only on interactive terminals unless
@@ -226,6 +227,11 @@ is used. Add `--verify` to hash each finished file and compare it with the image
 data using SHA-256. With `--skip-errors`, files that still fail are reported,
 the rest of the image is extracted, and the command exits with status 1 so
 scripts can detect an incomplete result.
+
+Corrupt or truncated file data is reported as an error instead of being
+zero-filled silently. Deterministic image corruption is not retried, while
+transient read/write errors are; directory traversal and split-image discovery
+are bounded and validate missing, empty or duplicate parts up front.
 
 ## Typical output
 

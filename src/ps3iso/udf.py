@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import bisect
-import threading
 from dataclasses import dataclass, field
 from typing import Dict, Iterator, List, Optional, Tuple
 
 from .errors import (
     CorruptImageError,
+    ImageError,
     UnsupportedImageError,
 )
 from .filesystem import Filesystem, Node, Segment
@@ -219,8 +219,6 @@ class UdfVolume(Filesystem):
         self.udf_revision = ""
         self._fe_cache: Dict[Tuple[int, int], FeInfo] = {}
         self._dir_loading: set = set()
-        self._warned: set = set()
-        self._warn_lock = threading.Lock()
 
         self._parse_anchor()
         self._resolve_partition_maps()
@@ -228,14 +226,6 @@ class UdfVolume(Filesystem):
         self._load_file_set()
 
     # -- diagnostics --------------------------------------------------------
-
-    def warn(self, message: str) -> None:
-        with self._warn_lock:
-            if message in self._warned:
-                return
-            self._warned.add(message)
-            if len(self.warnings) < 1000:
-                self.warnings.append(message)
 
     def _fail_or_warn(self, message: str) -> None:
         if self.strict:
@@ -954,7 +944,10 @@ class UdfVolume(Filesystem):
                 file_offset = len(data)
                 remaining -= len(data)
             if remaining:
-                yield Segment(file_offset, remaining, None)
+                raise CorruptImageError(
+                    "inline file data is %d bytes shorter than its declared size"
+                    % remaining
+                )
             return
 
         for extent in fe.extents:
@@ -975,12 +968,20 @@ class UdfVolume(Filesystem):
                             piece_len,
                             "file data",
                         )
-                    except Exception as exc:
-                        self._fail_or_warn(
+                    except CorruptImageError as exc:
+                        raise CorruptImageError(
+                            "cannot read file data at block %d: %s"
+                            % (extent.block, exc)
+                        ) from exc
+                    except (ImageError, OSError) as exc:
+                        raise CorruptImageError(
                             "read error in file data at block %d: %s"
                             % (extent.block, exc)
+                        ) from exc
+                    if len(data) != piece_len:
+                        raise CorruptImageError(
+                            "short read in file data at block %d" % extent.block
                         )
-                        data = b"\x00" * piece_len
                     yield Segment(file_offset + done, len(data), data)
                     done += len(data)
             else:
@@ -989,10 +990,9 @@ class UdfVolume(Filesystem):
             remaining -= take
 
         if remaining:
-            self._fail_or_warn(
+            raise CorruptImageError(
                 "file data is %d bytes shorter than its declared size" % remaining
             )
-            yield Segment(file_offset, remaining, None)
 
     def iter_segments(self, node: Node, chunk_size: int = 1024 * 1024):
         if not isinstance(node, UdfNode) or node.fe is None:

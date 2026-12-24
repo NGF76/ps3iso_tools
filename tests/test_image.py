@@ -87,6 +87,25 @@ class ImageTests(unittest.TestCase):
             resolve_image_path(str(self.tmp))
         self.assertIn("multiple images", str(caught.exception))
 
+    def test_duplicate_split_part_numbers_are_rejected(self):
+        (self.tmp / "dupe.iso.0").write_bytes(b"x" * 100)
+        (self.tmp / "dupe.iso.00").write_bytes(b"x" * 100)
+        with self.assertRaises(ImageError) as caught:
+            discover_parts(str(self.tmp / "dupe.iso.0"))
+        self.assertIn("multiple split image parts", str(caught.exception))
+
+    def test_empty_split_part_is_rejected_and_closes_files(self):
+        (self.tmp / "empty.iso.0").write_bytes(b"x" * 4096)
+        (self.tmp / "empty.iso.1").write_bytes(b"")
+        fd_dir = Path("/proc/self/fd")
+        before = len(list(fd_dir.iterdir())) if fd_dir.is_dir() else None
+        with self.assertRaises(ImageError) as caught:
+            ImageReader(str(self.tmp / "empty.iso"))
+        self.assertIn("split image part is empty", str(caught.exception))
+        if before is not None:
+            after = len(list(fd_dir.iterdir()))
+            self.assertLessEqual(after, before)
+
     def test_seek_read_fallback_without_pread(self):
         path = self.tmp / "game.iso"
         path.write_bytes(build_ps3_iso())

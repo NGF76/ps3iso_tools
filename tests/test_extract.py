@@ -8,8 +8,10 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from ps3iso.errors import ExtractionError
+import ps3iso.extract as extract_module
+from ps3iso.errors import CorruptImageError, ExtractionError
 from ps3iso.extract import (
     Options,
     build_plan,
@@ -95,6 +97,20 @@ class BrokenFS(FakeFS):
         yield from super().iter_segments(node, chunk_size=chunk_size)
 
 
+class CorruptFS(FakeFS):
+    """Raises deterministic corruption errors when reading data.bin."""
+
+    def __init__(self):
+        super().__init__()
+        self.attempts = 0
+
+    def iter_segments(self, node, chunk_size=1024 * 1024):
+        if node.name == "data.bin":
+            self.attempts += 1
+            raise CorruptImageError("bad file data")
+        yield from super().iter_segments(node, chunk_size=chunk_size)
+
+
 class ExtractionEngineTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -167,6 +183,69 @@ class ExtractionEngineTests(unittest.TestCase):
             any("loop" in warning for warning in plan.warnings), plan.warnings
         )
         self.assertFalse(any(entry.path.startswith("loop/loop") for entry in plan.entries))
+
+    def test_deep_tree_walk_and_plan_do_not_recurse(self):
+        deep = FakeFS()
+        parent = deep.root
+        for index in range(600):
+            parent = deep._add(parent, Node("d%03d" % index, "dir"))
+        visited = list(deep.walk())
+        self.assertGreater(len(visited), 10)
+        self.assertTrue(
+            any("too deep" in warning for warning in deep.warnings),
+            deep.warnings,
+        )
+        plan = build_plan(deep, Options(progress=False))
+        self.assertTrue(
+            any("too deep" in warning for warning in plan.warnings),
+            plan.warnings,
+        )
+
+    def test_warnings_are_deduplicated_and_bounded(self):
+        self.fs.warn("same warning")
+        self.fs.warn("same warning")
+        self.assertEqual(self.fs.warnings.count("same warning"), 1)
+        for index in range(1200):
+            self.fs.warn("warning %d" % index)
+        self.assertLessEqual(len(self.fs.warnings), 1000)
+
+    def test_corrupt_image_error_is_not_retried(self):
+        fs = CorruptFS()
+        output = self.tmp / "corrupt-out"
+        with self.assertRaises(CorruptImageError):
+            extract(
+                "fake.iso",
+                str(output),
+                fs=fs,
+                options=Options(progress=False, retries=3, jobs=1),
+            )
+        self.assertEqual(fs.attempts, 1)
+        self.assertFalse(output.exists())
+
+    def test_verify_manifest_hashes_unique_inodes_in_parallel(self):
+        output = self.tmp / "verify-parallel"
+        manifest = self.tmp / "verify-parallel.json"
+        extract(
+            "fake.iso",
+            str(output),
+            fs=self.fs,
+            options=Options(progress=False, manifest=str(manifest)),
+        )
+        calls = []
+        original = extract_module._hash_file
+
+        def counting(path):
+            calls.append(Path(path))
+            return original(path)
+
+        with mock.patch(
+            "ps3iso.extract._hash_file", side_effect=counting
+        ):
+            check = verify_manifest(output, manifest, workers=2)
+        self.assertTrue(check.ok, check.errors)
+        # data.bin and hardlink.bin share an inode, so only two unique files
+        # (data.bin and empty.bin) need hashing.
+        self.assertEqual(len(calls), 2)
 
     def test_include_extracts_only_matching_files(self):
         output = self.tmp / "selected"

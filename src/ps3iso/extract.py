@@ -21,7 +21,13 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from . import __author__, __version__
-from .errors import ExtractionError, ImageError, Ps3IsoError, UsageError
+from .errors import (
+    CorruptImageError,
+    ExtractionError,
+    ImageError,
+    Ps3IsoError,
+    UsageError,
+)
 from .filesystem import Filesystem, Node
 from .image import resolve_image_path
 from .sfo import parse_sfo
@@ -136,7 +142,7 @@ def read_ps3_metadata(fs: Filesystem) -> Tuple[Optional[str], Optional[str]]:
     try:
         node = fs.lookup("PS3_GAME/PARAM.SFO", casefold=True)
     except Exception as exc:
-        fs.warnings.append("could not look up PARAM.SFO: %s" % exc)
+        fs.warn("could not look up PARAM.SFO: %s" % exc)
         node = None
     if node is not None and node.kind == "file":
         try:
@@ -145,7 +151,7 @@ def read_ps3_metadata(fs: Filesystem) -> Tuple[Optional[str], Optional[str]]:
             title = sfo.title
             title_id = sfo.title_id
         except Exception as exc:  # a broken SFO must not stop extraction
-            fs.warnings.append("could not read PARAM.SFO: %s" % exc)
+            fs.warn("could not read PARAM.SFO: %s" % exc)
     if not title_id:
         image = getattr(fs, "image", None)
         if image is not None:
@@ -683,6 +689,7 @@ def _extract_file(
     fd = -1
     digest = hashlib.sha256() if need_digest else None
     cursor = 0
+    write_position = 0
     try:
         fd = os.open(temp, flags, 0o644)
         for segment in _iter_file_segments(fs, node):
@@ -700,8 +707,10 @@ def _extract_file(
                         digest.update(_ZERO_BLOCK[:piece])
                         remaining -= piece
             else:
-                os.lseek(fd, segment.offset, os.SEEK_SET)
+                if segment.offset != write_position:
+                    os.lseek(fd, segment.offset, os.SEEK_SET)
                 _write_all(fd, segment.data)
+                write_position = segment.offset + len(segment.data)
                 if digest is not None:
                     digest.update(segment.data)
             cursor = segment.offset + segment.length
@@ -860,6 +869,10 @@ def _extract_file_safe(
             return None
         except UsageError:
             raise
+        except CorruptImageError as exc:
+            # Structural corruption is deterministic; do not waste retries.
+            last_error = exc
+            break
         except (OSError, ImageError) as exc:
             last_error = exc
             if attempt + 1 < attempts:
@@ -1209,9 +1222,19 @@ def _safe_manifest_path(value: str) -> Optional[str]:
     return "/".join(parts)
 
 
-def _actual_paths(root: Path) -> set:
+def _actual_paths(root: Path, errors: Optional[List[str]] = None) -> set:
     actual = set()
-    for directory, dirnames, filenames in os.walk(root, followlinks=False):
+
+    def onerror(exc: OSError) -> None:
+        if errors is not None:
+            errors.append(
+                "cannot scan folder %s: %s"
+                % (getattr(exc, "filename", None) or root, exc)
+            )
+
+    for directory, dirnames, filenames in os.walk(
+        root, followlinks=False, onerror=onerror
+    ):
         # os.walk does not descend into symlinked directories, but they are
         # recorded in dirnames and included here.
         for name in list(dirnames) + list(filenames):
@@ -1228,6 +1251,7 @@ def verify_manifest(
     *,
     quick: bool = False,
     strict: bool = False,
+    workers: Optional[int] = None,
 ) -> ManifestCheck:
     """Check an extracted folder against a manifest written by ``--manifest``."""
 
@@ -1258,6 +1282,9 @@ def verify_manifest(
 
     check = ManifestCheck(ok=True, manifest=manifest_file)
     expected: set = set()
+    hash_targets: List[Path] = []
+    hash_checks: List[Tuple[str, int, str]] = []
+    inode_jobs: Dict[Tuple[int, int], int] = {}
     for raw in payload["entries"]:
         if not isinstance(raw, dict):
             check.errors.append("manifest contains a non-object entry")
@@ -1325,15 +1352,46 @@ def verify_manifest(
             continue
         expected_hash = raw.get("sha256")
         if not quick and isinstance(expected_hash, str) and expected_hash:
-            try:
-                actual_hash = _hash_file(target)
-            except OSError as exc:
-                check.errors.append("cannot read %s: %s" % (relative, exc))
-                continue
-            if actual_hash.lower() != expected_hash.lower():
-                check.errors.append("checksum mismatch: %s" % relative)
+            key = (info.st_dev, info.st_ino) if info.st_ino else None
+            job_index = inode_jobs.get(key) if key is not None else None
+            if job_index is None:
+                job_index = len(hash_targets)
+                hash_targets.append(target)
+                if key is not None:
+                    inode_jobs[key] = job_index
+            hash_checks.append((relative, job_index, expected_hash.lower()))
 
-    actual = _actual_paths(output_path)
+    hash_results: List[object] = []
+    if hash_targets:
+        worker_count = (
+            min(4, max(1, os.cpu_count() or 1))
+            if workers is None
+            else max(1, workers)
+        )
+        worker_count = min(worker_count, len(hash_targets))
+        if worker_count <= 1:
+            for target in hash_targets:
+                try:
+                    hash_results.append(_hash_file(target))
+                except OSError as exc:
+                    hash_results.append(exc)
+        else:
+            with ThreadPoolExecutor(max_workers=worker_count) as pool:
+                futures = [pool.submit(_hash_file, target) for target in hash_targets]
+                for future in futures:
+                    try:
+                        hash_results.append(future.result())
+                    except OSError as exc:
+                        hash_results.append(exc)
+
+    for relative, job_index, expected_hash in hash_checks:
+        result = hash_results[job_index]
+        if isinstance(result, OSError):
+            check.errors.append("cannot read %s: %s" % (relative, result))
+        elif str(result).lower() != expected_hash:
+            check.errors.append("checksum mismatch: %s" % relative)
+
+    actual = _actual_paths(output_path, check.errors)
     check.extra = len(actual - expected)
     if strict and check.extra:
         check.errors.append("%d file(s) not listed in the manifest" % check.extra)

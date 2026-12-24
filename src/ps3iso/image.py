@@ -23,12 +23,19 @@ def _existing_parts(base: Path, directory_entries: Sequence[str]) -> List[Path]:
 
     base_name = base.name
     found = {}
-    for entry in directory_entries:
+    for entry in sorted(directory_entries):
         match = re.match(
             r"^%s\.(\d+)$" % re.escape(base_name), entry, re.IGNORECASE
         )
-        if match:
-            found[int(match.group(1))] = base.parent / entry
+        if not match:
+            continue
+        number = int(match.group(1))
+        if number in found:
+            raise ImageError(
+                "multiple split image parts use number %d: %s and %s"
+                % (number, found[number].name, entry)
+            )
+        found[number] = base.parent / entry
     if not found:
         return []
 
@@ -46,6 +53,13 @@ def _existing_parts(base: Path, directory_entries: Sequence[str]) -> List[Path]:
     return [found[i] for i in range(start, max(found) + 1)]
 
 
+def _list_directory(path: Path) -> List[str]:
+    try:
+        return sorted(os.listdir(path))
+    except OSError as exc:
+        raise ImageError("cannot inspect image folder %s: %s" % (path, exc)) from exc
+
+
 def resolve_image_path(path: str) -> str:
     """Accept either an image or a directory containing exactly one image.
 
@@ -54,12 +68,24 @@ def resolve_image_path(path: str) -> str:
     """
 
     given = Path(path).expanduser()
-    if not given.is_dir():
+    try:
+        is_directory = given.is_dir()
+    except OSError as exc:
+        raise ImageError("cannot inspect image path %s: %s" % (given, exc)) from exc
+    if not is_directory:
         return path
 
     images = {}
-    for entry in sorted(given.iterdir()):
-        if not entry.is_file():
+    try:
+        entries = sorted(given.iterdir())
+    except OSError as exc:
+        raise ImageError("cannot inspect image folder %s: %s" % (given, exc)) from exc
+    for entry in entries:
+        try:
+            is_file = entry.is_file()
+        except OSError:
+            is_file = False
+        if not is_file:
             continue
         match = _PART_RE.match(entry.name)
         if match:
@@ -87,11 +113,15 @@ def discover_parts(path: str) -> List[Path]:
 
     given = Path(resolve_image_path(path)).expanduser()
 
-    if given.exists():
+    try:
+        exists = given.exists()
+    except OSError as exc:
+        raise ImageError("cannot access image %s: %s" % (given, exc)) from exc
+    if exists:
         match = _PART_RE.match(given.name)
         if match:
             base = given.parent / match.group("base")
-            parts = _existing_parts(base, os.listdir(given.parent))
+            parts = _existing_parts(base, _list_directory(given.parent))
             if parts:
                 return parts
         return [given]
@@ -101,7 +131,7 @@ def discover_parts(path: str) -> List[Path]:
     if given.suffix.lower() == ".iso":
         directory = given.parent if str(given.parent) else Path(".")
         if directory.exists():
-            parts = _existing_parts(given, os.listdir(directory))
+            parts = _existing_parts(given, _list_directory(directory))
             if parts:
                 return parts
     raise ImageError("image not found: %s" % given)
@@ -115,14 +145,21 @@ class ImageReader:
         self._fds: List[int] = []
         self._sizes: List[int] = []
         self._read_lock = threading.Lock()
+        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
         try:
             for part in self.parts:
-                fd = os.open(str(part), os.O_RDONLY)
+                fd = os.open(str(part), flags)
                 self._fds.append(fd)
-                self._sizes.append(os.fstat(fd).st_size)
+                size = os.fstat(fd).st_size
+                if len(self.parts) > 1 and size == 0:
+                    raise ImageError("split image part is empty: %s" % part)
+                self._sizes.append(size)
         except OSError as exc:
             self.close()
             raise ImageError("cannot open image: %s" % exc) from exc
+        except Exception:
+            self.close()
+            raise
 
         self._starts: List[int] = []
         total = 0
@@ -165,10 +202,10 @@ class ImageReader:
 
         if self._closed:
             raise ImageError("image is closed")
-        if length <= 0 or offset >= self.size:
-            return b""
         if offset < 0:
             raise ImageError("negative image offset")
+        if length <= 0 or offset >= self.size:
+            return b""
         length = min(length, self.size - offset)
 
         chunks = []
@@ -183,7 +220,12 @@ class ImageReader:
             available = part_size - local
             if available <= 0:
                 # At a boundary between parts.
-                pos = self._starts[index] + part_size
+                next_pos = self._starts[index] + part_size
+                if next_pos <= pos:
+                    raise ImageError(
+                        "invalid split image layout at offset %d" % pos
+                    )
+                pos = next_pos
                 continue
             want = min(remaining, available)
             try:
@@ -224,6 +266,12 @@ class ImageReader:
 
     def __exit__(self, exc_type, exc, tb) -> None:
         self.close()
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------------------

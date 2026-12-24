@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ps3iso.errors import ExtractionError
+from ps3iso.errors import CorruptImageError, ExtractionError
 from ps3iso.extract import Options, extract
 from ps3iso.filesystem import open_filesystem
 from ps3iso.iso9660 import IsoVolume
@@ -114,6 +114,23 @@ class Iso9660Tests(unittest.TestCase):
                 str(self.tmp),
                 options=Options(force=True, progress=False),
             )
+
+    def test_corrupt_extents_raise_instead_of_zero_filling(self):
+        fs = open_filesystem(str(self.iso))
+        self.addCleanup(fs.close)
+        node = fs.lookup("PS3_GAME/USRDIR/data.bin")
+        node.extents[0].lba = fs.image.size // fs.block_size + 100
+        with self.assertRaises(CorruptImageError) as caught:
+            list(fs.iter_segments(node, chunk_size=1024))
+        self.assertIn("beyond the image", str(caught.exception))
+
+        fs2 = open_filesystem(str(self.iso))
+        self.addCleanup(fs2.close)
+        short = fs2.lookup("PS3_GAME/USRDIR/data.bin")
+        short.size += 4096
+        with self.assertRaises(CorruptImageError) as caught:
+            list(fs2.iter_segments(short, chunk_size=1024))
+        self.assertIn("shorter than its declared size", str(caught.exception))
 
     def test_split_image(self):
         data = build_ps3_iso()

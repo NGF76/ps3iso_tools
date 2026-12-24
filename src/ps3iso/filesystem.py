@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from typing import Iterator, List, Optional
 
 from .errors import CorruptImageError, ImageError, NotFilesystemError
 from .image import ImageReader, check_supported, detect_signatures
+
+_MAX_WARNINGS = 1000
+_MAX_WALK_DEPTH = 512
 
 
 @dataclass
@@ -44,6 +48,18 @@ class Filesystem:
         self.root: Node = Node("", "dir")
         self.warnings: List[str] = []
         self.volume_label = ""
+        self._warned: set = set()
+        self._warn_lock = threading.Lock()
+
+    def warn(self, message: str) -> None:
+        """Record a diagnostic once, keeping the warning list bounded."""
+
+        with self._warn_lock:
+            if message in self._warned:
+                return
+            self._warned.add(message)
+            if len(self.warnings) < _MAX_WARNINGS:
+                self.warnings.append(message)
 
     def children(self, node: Node) -> List[Node]:
         raise NotImplementedError
@@ -85,22 +101,38 @@ class Filesystem:
         chunks = []
         total = 0
         for segment in self.iter_segments(node):
+            if segment.offset < 0 or segment.length < 0:
+                raise CorruptImageError(
+                    "invalid data segment for %s" % (node.name or "/")
+                )
             if total < segment.offset:
                 gap = segment.offset - total
+                if total + gap > limit:
+                    raise CorruptImageError(
+                        "refusing to buffer %s (%d bytes) in memory"
+                        % (node.name or "/", total + gap)
+                    )
                 chunks.append(b"\x00" * gap)
                 total += gap
+            end = segment.offset + segment.length
+            if end > limit:
+                raise CorruptImageError(
+                    "refusing to buffer %s (%d bytes) in memory"
+                    % (node.name or "/", end)
+                )
             if segment.data is None:
                 chunks.append(b"\x00" * segment.length)
             else:
                 chunks.append(segment.data)
-            total = max(total, segment.offset + segment.length)
-            if total > limit:
+            total = max(total, end)
+        if total < node.size:
+            gap = node.size - total
+            if total + gap > limit:
                 raise CorruptImageError(
                     "refusing to buffer %s (%d bytes) in memory"
-                    % (node.name or "/", total)
+                    % (node.name or "/", total + gap)
                 )
-        if total < node.size:
-            chunks.append(b"\x00" * (node.size - total))
+            chunks.append(b"\x00" * gap)
         return b"".join(chunks)[: node.size]
 
     def iter_chunks(
@@ -119,24 +151,42 @@ class Filesystem:
     def walk(
         self, node: Optional[Node] = None, path: str = "", _seen: Optional[set] = None
     ) -> Iterator[tuple]:
-        """Yield (relative path, node) depth-first.  Symlinks are not followed."""
+        """Yield (relative path, node) depth-first.  Symlinks are not followed.
+
+        Implemented with an explicit stack so very deep images report a
+        warning instead of hitting Python's recursion limit.
+        """
 
         if node is None:
             node = self.root
         if _seen is None:
             _seen = set()
-        for child in self.children(node):
-            child_path = child.name if not path else path + "/" + child.name
+        stack = [(iter(self.children(node)), path, 0)]
+        while stack:
+            iterator, parent_path, depth = stack[-1]
+            try:
+                child = next(iterator)
+            except StopIteration:
+                stack.pop()
+                continue
+            child_path = (
+                child.name if not parent_path else parent_path + "/" + child.name
+            )
             yield child_path, child
-            if child.kind == "dir":
-                marker = id(child)
-                if marker in _seen:
-                    self.warnings.append(
-                        "directory loop detected at %r" % child_path
-                    )
-                    continue
-                _seen.add(marker)
-                yield from self.walk(child, child_path, _seen)
+            if child.kind != "dir":
+                continue
+            marker = id(child)
+            if marker in _seen:
+                self.warn("directory loop detected at %r" % child_path)
+                continue
+            if depth >= _MAX_WALK_DEPTH:
+                self.warn(
+                    "directory nesting is too deep at %r; stopping there"
+                    % child_path
+                )
+                continue
+            _seen.add(marker)
+            stack.append((iter(self.children(child)), child_path, depth + 1))
 
 
 def open_filesystem(

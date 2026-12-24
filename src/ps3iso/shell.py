@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import sys
+import uuid
 from difflib import get_close_matches
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, TextIO
@@ -366,10 +367,11 @@ class Shell:
             raise ShellError("usage: ls [directory]")
         target = Path(args[0]).expanduser() if args else Path(".")
         try:
-            entries = sorted(
-                os.scandir(target),
-                key=lambda entry: (not entry.is_dir(), entry.name.lower()),
-            )
+            with os.scandir(target) as iterator:
+                entries = sorted(
+                    iterator,
+                    key=lambda entry: (not entry.is_dir(), entry.name.lower()),
+                )
         except OSError as exc:
             raise ShellError("cannot list %s: %s" % (target, exc.strerror))
         theme = self.theme
@@ -600,11 +602,13 @@ class Shell:
             raise ShellError("cannot save commands to %s: %s" % (self.commands_path, exc))
 
     def _atomic_write(self, target: Path, text: str) -> None:
-        temporary = target.with_name(target.name + ".tmp")
+        temporary = target.with_name(
+            ".%s.%s.tmp" % (target.name, uuid.uuid4().hex[:10])
+        )
         try:
             fd = os.open(
                 str(temporary),
-                os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
                 0o600,
             )
             with os.fdopen(fd, "w", encoding="utf-8") as handle:

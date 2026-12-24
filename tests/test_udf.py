@@ -6,8 +6,10 @@ import hashlib
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
+from ps3iso.errors import CorruptImageError
 from ps3iso.extract import Options, extract
 from ps3iso.filesystem import open_filesystem
 from ps3iso.image import ImageReader
@@ -96,6 +98,47 @@ class UdfTests(unittest.TestCase):
             import shutil
 
             shutil.rmtree(out, ignore_errors=True)
+
+    def test_corrupt_file_data_raises_instead_of_zero_filling(self):
+        fs = open_filesystem(str(self.iso))
+        self.addCleanup(fs.close)
+        node = fs.lookup("PS3_GAME/USRDIR/data.bin")
+        original = fs.read_partition
+
+        def failing_read(part_ref, byte_offset, length, what="data"):
+            if what == "file data":
+                raise OSError("simulated media error")
+            return original(part_ref, byte_offset, length, what)
+
+        fs.read_partition = failing_read
+        with self.assertRaises(CorruptImageError) as caught:
+            list(fs.iter_segments(node, chunk_size=1024))
+        self.assertIn("file data", str(caught.exception))
+
+    def test_declared_size_longer_than_file_data_raises(self):
+        fs = open_filesystem(str(self.iso))
+        self.addCleanup(fs.close)
+        node = fs.lookup("PS3_GAME/USRDIR/data.bin")
+        node.fe = replace(node.fe, info_length=node.fe.info_length + 4096)
+        with self.assertRaises(CorruptImageError) as caught:
+            list(fs.iter_segments(node, chunk_size=1024))
+        self.assertIn("shorter than its declared size", str(caught.exception))
+
+        inline = fs.lookup("PS3_GAME/USRDIR/inline.txt")
+        inline.fe = replace(inline.fe, info_length=inline.fe.info_length + 100)
+        with self.assertRaises(CorruptImageError) as caught:
+            list(fs.iter_segments(inline, chunk_size=1024))
+        self.assertIn("inline file data", str(caught.exception))
+
+    def test_warnings_are_deduplicated_and_bounded(self):
+        fs = open_filesystem(str(self.iso))
+        self.addCleanup(fs.close)
+        fs.warn("duplicate warning")
+        fs.warn("duplicate warning")
+        self.assertEqual(fs.warnings.count("duplicate warning"), 1)
+        for index in range(1200):
+            fs.warn("synthetic warning %d" % index)
+        self.assertLessEqual(len(fs.warnings), 1000)
 
     def test_fragmented_metadata(self):
         path = self.tmp / "fragmented.iso"
