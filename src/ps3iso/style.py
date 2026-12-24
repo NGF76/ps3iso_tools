@@ -20,16 +20,36 @@ _STANDALONE_OPTION_RE = re.compile(r"^(\s+)(-\S.*?)\s*$")
 _RESET = "\x1b[0m"
 _COLOR_MODES = ("auto", "always", "never")
 
+# Neon nebula palette (256-color ANSI) used by the "otherworld" interface.
+_CYAN = "38;5;51"
+_SKY = "38;5;117"
+_VIOLET = "38;5;141"
+_MAGENTA = "38;5;207"
+_MINT = "38;5;85"
+_AMBER = "38;5;220"
+_CORAL = "38;5;203"
+_STEEL = "38;5;110"
+_MUTED = "38;5;240"
+_STARLIGHT = "38;5;231"
+_COSMIC_RAMP = (51, 45, 39, 63, 99, 135, 141, 177, 213, 207)
+
 _UNICODE = {
-    "ok": "✔",
+    "ok": "✦",
     "fail": "✘",
     "warn": "⚠",
     "bullet": "·",
-    "arrow": "→",
+    "arrow": "➜",
     "ellipsis": "…",
     "separator": "─",
     "dot": "•",
-    "focus": "▸",
+    "focus": "◈",
+    "star": "✦",
+    "spark": "✧",
+    "orbit": "◉",
+    "gate": "❖",
+    "diamond": "◇",
+    "wave": "≋",
+    "comet": "☄",
 }
 _ASCII = {
     "ok": "+",
@@ -41,6 +61,13 @@ _ASCII = {
     "separator": "-",
     "dot": "*",
     "focus": ">",
+    "star": "*",
+    "spark": "+",
+    "orbit": "o",
+    "gate": "#",
+    "diamond": "<>",
+    "wave": "~",
+    "comet": "*",
 }
 
 
@@ -122,37 +149,61 @@ class Theme:
         return self.paint(text, "1")
 
     def dim(self, text: object) -> str:
-        return self.paint(text, "2")
+        return self.paint(text, "2", _MUTED)
 
     def heading(self, text: object) -> str:
-        return self.paint(text, "1", "36")
+        return self.paint(text, "1", _SKY)
 
     def accent(self, text: object) -> str:
-        return self.paint(text, "1", "36")
+        return self.paint(text, "1", _CYAN)
 
     def label(self, text: object) -> str:
-        return self.paint(text, "2")
+        return self.paint(text, _STEEL)
 
     def success(self, text: object) -> str:
-        return self.paint(text, "1", "32")
+        return self.paint(text, "1", _MINT)
 
     def warning(self, text: object) -> str:
-        return self.paint(text, "1", "33")
+        return self.paint(text, "1", _AMBER)
 
     def error(self, text: object) -> str:
-        return self.paint(text, "1", "31")
+        return self.paint(text, "1", _CORAL)
 
     def info(self, text: object) -> str:
-        return self.paint(text, "36")
+        return self.paint(text, _SKY)
 
     def muted(self, text: object) -> str:
-        return self.paint(text, "2")
+        return self.paint(text, "2", _MUTED)
 
     def magenta(self, text: object) -> str:
-        return self.paint(text, "35")
+        return self.paint(text, _MAGENTA)
 
     def yellow(self, text: object) -> str:
-        return self.paint(text, "33")
+        return self.paint(text, _AMBER)
+
+    def violet(self, text: object) -> str:
+        return self.paint(text, "1", _VIOLET)
+
+    def starlight(self, text: object) -> str:
+        return self.paint(text, "1", _STARLIGHT)
+
+    def gradient(self, text: object, *, bold: bool = False) -> str:
+        """Color *text* across a cyan → violet → magenta nebula ramp."""
+
+        value = str(text)
+        if not self.color or not value:
+            return value
+        span = max(1, len(value) - 1)
+        last = len(_COSMIC_RAMP) - 1
+        output = []
+        for index, char in enumerate(value):
+            if char.isspace():
+                output.append(char)
+                continue
+            color = _COSMIC_RAMP[round(index * last / span)]
+            code = "1;38;5;%d" % color if bold else "38;5;%d" % color
+            output.append("\x1b[%sm%s%s" % (code, char, _RESET))
+        return "".join(output)
 
     # -- symbols and layout -------------------------------------------------
 
@@ -162,7 +213,7 @@ class Theme:
 
     def rule(self, width: int = 44) -> str:
         char = self.icon("separator") or "-"
-        return self.dim(char * max(1, width))
+        return self.gradient(char * max(1, width))
 
     def visible_len(self, text: str) -> int:
         return len(_ANSI_RE.sub("", text))
@@ -182,27 +233,84 @@ def brand_header(
     tagline: Optional[str] = None,
     width: int = 58,
 ) -> str:
-    """Render the small branded header used by top-level help and the shell."""
+    """Render the cosmic identity banner used by help and the shell."""
 
     if not theme.rich:
         text = "ps3iso %s (developed by %s)" % (version, author)
         if tagline:
             text += "\n" + tagline
         return text
-    bullet = theme.dim(theme.icon("bullet"))
+
+    width = max(44, width)
+    if theme.unicode:
+        tl, tr, bl, br, h, v = "╭", "╮", "╰", "╯", "─", "│"
+    else:
+        tl, tr, bl, br, h, v = "+", "+", "+", "+", "-", "|"
+    star = theme.icon("star") or "*"
+    spark = (theme.icon("spark") or "+") if theme.unicode else "*"
+    gate = theme.icon("gate") or "#"
+    dash_count = max(4, width - 10)
+
+    def border(left: str, right: str, first: str, second: str) -> str:
+        return (
+            "  "
+            + left
+            + h
+            + " "
+            + theme.gradient(first)
+            + " "
+            + theme.gradient(h * dash_count)
+            + " "
+            + theme.gradient(second)
+            + " "
+            + h
+            + right
+        )
+
+    content_width = width - 4
+
+    def interior(content: str) -> str:
+        return (
+            "  "
+            + theme.violet(v)
+            + " "
+            + theme.pad(content, content_width)
+            + " "
+            + theme.violet(v)
+        )
+
+    title = (
+        theme.accent(gate)
+        + "  "
+        + theme.gradient("PS3ISO", bold=True)
+        + "  "
+        + theme.violet("//")
+        + " "
+        + theme.violet("ARCHIVE GATE")
+    )
+    revision = theme.starlight("v" + version)
+    gap = max(1, content_width - theme.visible_len(title) - theme.visible_len(revision))
+    top_content = title + " " * gap + revision
+
+    author_line = (
+        theme.muted("Developed by ") + theme.starlight(author)
+    )
+    right_tag = theme.muted("XENO CORE")
+    gap = max(
+        1,
+        content_width - theme.visible_len(author_line) - theme.visible_len(right_tag),
+    )
+    bottom_content = author_line + " " * gap + right_tag
+
     lines = [
-        "  %s %s  %s  Developed by %s"
-        % (
-            theme.accent("ps3iso"),
-            theme.bold(version),
-            bullet,
-            theme.bold(author),
-        ),
-        "  " + theme.rule(width),
+        border(tl, tr, star, spark),
+        interior(top_content),
+        interior(bottom_content),
+        border(bl, br, spark, star),
     ]
     if tagline:
         for line in tagline.splitlines():
-            lines.append("  " + line)
+            lines.append("  " + theme.info(line))
     return "\n".join(lines)
 
 
@@ -234,6 +342,24 @@ def format_key_values(
         for extra in value_lines[1:]:
             lines.append(value_indent + extra)
     return lines
+
+
+def format_panel(
+    theme: Theme,
+    rows: Sequence[Tuple[str, str]],
+    *,
+    indent: str = "  ",
+    min_label_width: int = 12,
+) -> List[str]:
+    """Render summary rows with a glowing data-spine rail on rich terminals."""
+
+    lines = format_key_values(
+        theme, rows, indent=indent, min_label_width=min_label_width
+    )
+    if not theme.rich:
+        return lines
+    rail = theme.violet("│" if theme.unicode else "|")
+    return [indent + rail + line for line in lines]
 
 
 def style_help_text(text: str, theme: Optional[Theme]) -> str:
@@ -283,6 +409,7 @@ __all__ = [
     "Theme",
     "brand_header",
     "format_key_values",
+    "format_panel",
     "resolve_color_mode",
     "style_help_text",
 ]

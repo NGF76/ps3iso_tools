@@ -1003,7 +1003,7 @@ class Progress:
             filled_char, empty_char = "█", "░"
         else:
             filled_char, empty_char = "#", "-"
-        bar = theme.accent(filled_char * filled) + theme.dim(
+        bar = theme.gradient(filled_char * filled) + theme.dim(
             empty_char * (bar_width - filled)
         )
         if self.total_bytes > 0:
@@ -1014,7 +1014,7 @@ class Progress:
         else:
             amount = human_size(self.bytes)
         parts = [
-            theme.accent(theme.icon("focus")),
+            theme.magenta(theme.icon("orbit")),
             theme.accent("%3d%%" % percent),
             bar,
             amount,

@@ -26,7 +26,7 @@ from .image import resolve_image_path
 from .style import (
     Theme,
     brand_header,
-    format_key_values,
+    format_panel,
     resolve_color_mode,
     style_help_text,
 )
@@ -544,7 +544,7 @@ def _print_rows(
     rows: List[Tuple[str, str]], theme: Theme, *, stream=None
 ) -> None:
     target = stream if stream is not None else sys.stdout
-    for line in format_key_values(theme, rows):
+    for line in format_panel(theme, rows):
         print(line, file=target)
 
 
@@ -596,21 +596,22 @@ def _format_info(info: dict, theme: Optional[Theme] = None) -> str:
         if title:
             header_parts.append(theme.accent(title))
         if title_id:
-            header_parts.append(theme.yellow(title_id))
-        separator = " %s " % theme.dim(theme.icon("bullet"))
+            header_parts.append(theme.magenta(title_id))
+        separator = " %s " % theme.violet(theme.icon("diamond"))
         header = separator.join(header_parts)
-        lines.append("  " + header)
+        beacon = theme.magenta(theme.icon("orbit"))
+        lines.append("  " + beacon + "  " + header)
         lines.append(
-            "  " + theme.rule(min(64, max(46, theme.visible_len(header))))
+            "  " + theme.rule(min(64, max(46, theme.visible_len(header) + 4)))
         )
     rows: List[Tuple[str, str]] = []
     for label, value in _info_rows(info):
         if label == "Filesystem":
             value = theme.info(value)
         elif label in ("Image size", "Data size"):
-            value = theme.bold(value)
+            value = theme.starlight(value)
         rows.append((label, value))
-    lines.extend(format_key_values(theme, rows))
+    lines.extend(format_panel(theme, rows))
     return "\n".join(lines)
 
 
@@ -620,14 +621,14 @@ def _extract_summary(result, args, theme: Theme) -> None:
     if result.title_id:
         label = ("%s (%s)" % (label, result.title_id)).strip()
     if args.dry_run:
-        mark = theme.accent(theme.icon("focus"))
+        mark = theme.magenta(theme.icon("focus"))
         verb_text = theme.accent(verb)
     else:
         mark = theme.success(theme.icon("ok"))
         verb_text = theme.success(verb)
     headline = "  %s  %s" % (mark, verb_text)
     if label:
-        headline += "  " + theme.bold(label)
+        headline += "  " + theme.starlight(label)
     print(headline)
     print("  " + theme.rule(46))
 
@@ -819,9 +820,9 @@ def _tree_rows(entries: list, theme: Theme):
                     " %s %s" % (theme.icon("arrow"), target)
                 )
             else:
-                name = child["name"]
+                name = theme.starlight(child["name"])
                 size = human_size(child.get("size") or 0)
-            left = theme.dim(prefix + connector) + name
+            left = theme.dim(prefix) + theme.violet(connector) + name
             rows.append((theme.visible_len(left), left, size))
             if kind == "dir":
                 walk(child, prefix + extension)
@@ -839,7 +840,7 @@ def _print_tree(entries: list, theme: Theme) -> None:
         if size is not None:
             print(
                 "%s  %s"
-                % (left + " " * (width - visible), theme.dim(size.rjust(10)))
+                % (left + " " * (width - visible), theme.violet(size.rjust(10)))
             )
         else:
             print(left)
@@ -863,7 +864,8 @@ def _print_tree(entries: list, theme: Theme) -> None:
         parts.append(human_size(total))
     print()
     separator = " %s " % theme.dim(theme.icon("bullet"))
-    print("  " + separator.join(parts))
+    spark = theme.violet(theme.icon("spark"))
+    print("  " + spark + " " + separator.join(parts))
 
 
 def _command_list(args: argparse.Namespace) -> int:
@@ -915,10 +917,10 @@ def _command_list(args: argparse.Namespace) -> int:
                         print(
                             "%s  %s"
                             % (
-                                out_theme.dim(
+                                out_theme.violet(
                                     "%10s" % human_size(entry["size"])
                                 ),
-                                path,
+                                out_theme.starlight(path),
                             )
                         )
                     else:
@@ -1127,12 +1129,13 @@ def _command_version(args: argparse.Namespace) -> int:
     theme = _theme_for(args, sys.stdout)
     if theme.rich:
         print(
-            "%s %s  %s  developed by %s"
+            "  %s  %s %s  %s  developed by %s"
             % (
+                theme.magenta(theme.icon("orbit")),
                 theme.accent("ps3iso"),
                 theme.bold(__version__),
-                theme.dim(theme.icon("bullet")),
-                theme.bold(__author__),
+                theme.violet(theme.icon("diamond")),
+                theme.starlight(__author__),
             )
         )
     else:

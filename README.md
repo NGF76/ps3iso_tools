@@ -78,11 +78,10 @@ ps3iso GAME.iso -o GAME_NAME --json
 
 ### Display and colors
 
-On an interactive terminal, ps3iso uses a clean, colorized layout with a
-shared aligned key/value grid for every summary, clear title and status
-headers, human-readable sizes in tree and flat listings, matching success and
-failure panels for verification, a Unicode progress bar and a styled shell
-banner and prompt. The palette and symbols adapt automatically:
+On an interactive terminal, ps3iso wears a cosmic 256-color interface: a
+spectral aurora banner, orbital rules, neon summary rails, celestial status
+symbols, a gradient progress bar and a luminous shell prompt. Plain output
+stays clean and script-friendly, while rich output adapts automatically:
 
 * Colors are disabled when output is piped, when `NO_COLOR` is set, or when
   `TERM=dumb`. `--color always` and `--color never` override the automatic
@@ -194,15 +193,17 @@ prompt with command history and saved commands:
 
 ```text
 $ ps3iso
-  ps3iso 0.1.0  ·  Developed by NGF76
-  ──────────────────────────────────────────────────────
+  ╭─ ✦ ──────────────────────────────────────────── ✧ ─╮
+  │ ❖  PS3ISO  // ARCHIVE GATE                  v0.1.0 │
+  │ Developed by NGF76                       XENO CORE │
+  ╰─ ✧ ──────────────────────────────────────────── ✦ ─╯
   Interactive PS3 ISO shell
 
-  Tab       Complete commands, options and paths
-  Ctrl+R    Search command history
-  help      Show commands
-  saved     List saved commands
-  exit      Leave the shell
+  ✧  Tab       Complete commands, options and paths
+  ✧  Ctrl+R    Search command history
+  ✧  help      Show commands
+  ✧  saved     List saved commands
+  ✧  exit      Leave the shell
 
 ps3iso [~]> save blur /games/Blur
 Saved blur: /games/Blur

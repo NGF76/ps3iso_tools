@@ -654,7 +654,14 @@ class Shell:
                 ("saved", "List saved commands"),
                 ("exit", "Leave the shell"),
             ):
-                self._print("  %s  %s" % (theme.accent(key.ljust(8)), description))
+                self._print(
+                    "  %s  %s  %s"
+                    % (
+                        theme.violet(theme.icon("spark")),
+                        theme.accent(key.ljust(8)),
+                        description,
+                    )
+                )
             self._print("")
             return
         self._print("ps3iso %s (developed by %s)" % (__version__, __author__))
@@ -685,10 +692,10 @@ class Shell:
             return text
 
         return "%s %s%s%s " % (
-            wrap(self.theme.accent("ps3iso")),
-            wrap(self.theme.dim("[")),
+            wrap(self.theme.gradient("ps3iso", bold=True)),
+            wrap(self.theme.violet("[")),
             wrap(self.theme.info(label)),
-            wrap(self.theme.dim("]") + self.theme.accent(">")),
+            wrap(self.theme.violet("]") + self.theme.accent(">")),
         )
 
     # ------------------------------------------------------------------

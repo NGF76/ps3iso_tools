@@ -14,6 +14,7 @@ from ps3iso.style import (
     Theme,
     brand_header,
     format_key_values,
+    format_panel,
     style_help_text,
 )
 
@@ -115,6 +116,58 @@ class StyleTests(unittest.TestCase):
         self.assertIn("\x1b[", lines[6])  # standalone option line
         self.assertIn("\x1b[", lines[8])  # option with inline description
         self.assertNotIn("\x1b[36m", lines[11])  # examples stay plain
+
+    def test_cosmic_brand_header_alignment_and_fallbacks(self):
+        for unicode in (True, False):
+            theme = Theme(color=True, unicode=unicode, tty=True)
+            header = brand_header(
+                theme, "1.2.3", "NGF76", "First line\nSecond line"
+            )
+            lines = header.splitlines()
+            frame = lines[:4]
+            widths = [theme.visible_len(line) for line in frame]
+            self.assertEqual(len(set(widths)), 1, widths)
+            rendered = _ANSI_RE.sub("", header)
+            self.assertIn("PS3ISO", rendered)
+            self.assertIn("NGF76", rendered)
+            self.assertIn("First line", rendered)
+            self.assertIn("Second line", rendered)
+            if unicode:
+                self.assertIn("✦", rendered)
+                self.assertIn("╭", rendered)
+            else:
+                self.assertNotIn("✦", rendered)
+                self.assertIn("+", rendered)
+
+    def test_gradient_spans_nebula_colors_without_changing_text(self):
+        theme = Theme(color=True, unicode=True, tty=True)
+        styled = theme.gradient("PS3ISO", bold=True)
+        self.assertEqual(_ANSI_RE.sub("", styled), "PS3ISO")
+        self.assertIn("38;5;51", styled)  # cyan start
+        self.assertIn("38;5;207", styled)  # magenta end
+        self.assertIn("1;38;5;", styled)  # bold ramp for titles
+        plain = Theme(color=False, unicode=True)
+        self.assertEqual(plain.gradient("PS3ISO"), "PS3ISO")
+        self.assertEqual(plain.gradient(""), "")
+
+    def test_format_panel_adds_data_spine_only_when_rich(self):
+        theme = Theme(color=True, unicode=True, tty=True)
+        lines = format_panel(
+            theme, [("Mode", "full"), ("Output", "/games/Blur")]
+        )
+        rendered = [_ANSI_RE.sub("", line) for line in lines]
+        self.assertEqual(
+            rendered,
+            [
+                "  │  Mode:        full",
+                "  │  Output:      /games/Blur",
+            ],
+        )
+        self.assertTrue(all("\x1b[" in line for line in lines))
+        plain = format_panel(
+            Theme(color=False, unicode=False), [("Mode", "full")]
+        )
+        self.assertEqual(plain, ["  Mode:        full"])
 
     def test_key_value_rows_share_aligned_label_column(self):
         theme = Theme(color=True, unicode=True, tty=True)
