@@ -11,11 +11,12 @@ from pathlib import Path
 from unittest import mock
 
 import ps3iso.extract as extract_module
-from ps3iso.errors import CorruptImageError, ExtractionError
+from ps3iso.errors import CorruptImageError, ExtractionError, ImageError
 from ps3iso.extract import (
     Options,
     build_plan,
     extract,
+    resolve_verify_targets,
     verify_image,
     verify_manifest,
 )
@@ -487,6 +488,75 @@ class ExtractionEngineTests(unittest.TestCase):
                 options=Options(progress=False, retries=0, jobs=1),
             )
         self.assertFalse(output.exists())
+
+
+class VerifyTargetTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_auto_discovers_image_and_extracted_folder(self):
+        image = self.tmp / "game.iso"
+        image.write_bytes(b"placeholder")
+        output = self.tmp / "game"
+        (output / "PS3_GAME").mkdir(parents=True)
+        self.assertEqual(resolve_verify_targets(self.tmp), (output, image))
+        self.assertEqual(resolve_verify_targets(image), (output, image))
+        self.assertEqual(resolve_verify_targets(output), (output, image))
+
+        # A custom-named extracted folder inside the selected folder.
+        (output / "PS3_GAME").rmdir()
+        output.rmdir()
+        custom = self.tmp / "Backup"
+        (custom / "PS3_GAME").mkdir(parents=True)
+        self.assertEqual(resolve_verify_targets(self.tmp), (custom, image))
+
+    def test_in_place_and_explicit_options(self):
+        in_place = self.tmp / "disc"
+        in_place.mkdir()
+        image = in_place / "disc.iso"
+        image.write_bytes(b"placeholder")
+        (in_place / "PS3_GAME").mkdir()
+        self.assertEqual(resolve_verify_targets(in_place), (in_place, image))
+        self.assertEqual(resolve_verify_targets(image), (in_place, image))
+        explicit = self.tmp / "explicit"
+        self.assertEqual(
+            resolve_verify_targets(explicit, image), (explicit, image)
+        )
+
+    def test_ambiguous_and_missing_targets(self):
+        one = self.tmp / "one.iso"
+        one.write_bytes(b"placeholder")
+        two = self.tmp / "two.iso"
+        two.write_bytes(b"placeholder")
+        with self.assertRaises(ImageError) as caught:
+            resolve_verify_targets(self.tmp)
+        self.assertIn("multiple images", str(caught.exception))
+
+        # One image has a matching extracted folder: pick it deterministically.
+        (self.tmp / "one" / "PS3_GAME").mkdir(parents=True)
+        self.assertEqual(
+            resolve_verify_targets(self.tmp), (self.tmp / "one", one)
+        )
+
+        # Multiple custom extracted folders are ambiguous.
+        (self.tmp / "one" / "PS3_GAME").rmdir()
+        (self.tmp / "one").rmdir()
+        one.unlink()
+        two.unlink()
+        image = self.tmp / "game.iso"
+        image.write_bytes(b"placeholder")
+        (self.tmp / "A" / "PS3_GAME").mkdir(parents=True)
+        (self.tmp / "B" / "PS3_GAME").mkdir(parents=True)
+        with self.assertRaises(ExtractionError) as caught:
+            resolve_verify_targets(self.tmp)
+        self.assertIn("multiple extracted folders", str(caught.exception))
+
+        with self.assertRaises(ExtractionError):
+            resolve_verify_targets(self.tmp / "missing")
 
 
 if __name__ == "__main__":

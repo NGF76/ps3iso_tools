@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import re
 import tempfile
 import unittest
@@ -382,11 +383,125 @@ class CliTests(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["output"], str(self.tmp / "cli-game"))
 
+    def test_verify_auto_discovers_selected_folder(self):
+        code, _out, err = self.run_cli(str(self.iso), "--no-progress")
+        self.assertEqual(code, 0, err)
+        output = self.tmp / "cli-game"
+        self.assertTrue((output / "PS3_GAME").is_dir())
+
+        # Passing the folder containing the ISO works without --image or a
+        # separate output folder argument.
+        code, out, err = self.run_cli("verify", str(self.tmp), "--json")
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["output"], str(output))
+        self.assertTrue(payload["image"].endswith("cli-game.iso"))
+        self.assertIsNone(payload["manifest"])
+        self.assertEqual(payload["mode"], "full")
+
+        cwd = os.getcwd()
+        try:
+            # A bare `verify` in the selected folder works too.
+            os.chdir(self.tmp)
+            code, out, err = self.run_cli("verify", "--json")
+            self.assertEqual(code, 0, err)
+            self.assertTrue(json.loads(out)["ok"])
+
+            # Selecting the extracted folder finds the sibling ISO.
+            os.chdir(output)
+            code, out, err = self.run_cli("verify", "--json")
+            self.assertEqual(code, 0, err)
+            payload = json.loads(out)
+            self.assertEqual(payload["output"], str(output))
+            self.assertTrue(payload["image"].endswith("cli-game.iso"))
+        finally:
+            os.chdir(cwd)
+
+        # Selecting the ISO file directly uses the folder next to it.
+        code, out, err = self.run_cli("verify", str(self.iso), "--json")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(json.loads(out)["ok"])
+
+        # Automatic verification performs full hashing by default.
+        target = output / "PS3_GAME/PARAM.SFO"
+        original = target.read_bytes()
+        tampered = bytearray(original)
+        tampered[0] ^= 0xFF
+        target.write_bytes(bytes(tampered))
+
+        code, out, _err = self.run_cli("verify", str(self.tmp), "--json")
+        self.assertEqual(code, 1)
+        self.assertTrue(
+            any(
+                "checksum mismatch" in error
+                for error in json.loads(out)["errors"]
+            )
+        )
+        code, out, err = self.run_cli(
+            "verify", str(self.tmp), "--quick", "--json"
+        )
+        self.assertEqual(code, 0, err)
+        target.write_bytes(original)
+
+    def test_verify_custom_folder_and_in_place_extraction(self):
+        custom = self.tmp / "My Backup"
+        code, _out, err = self.run_cli(
+            "extract", str(self.iso), "-o", str(custom), "--no-progress"
+        )
+        self.assertEqual(code, 0, err)
+
+        code, out, err = self.run_cli("verify", str(self.tmp), "--json")
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["output"], str(custom))
+
+        # Extracted files can also sit directly beside the ISO.
+        in_place = self.tmp / "in-place"
+        in_place.mkdir()
+        iso = in_place / "disc.iso"
+        iso.write_bytes(build_ps3_iso())
+        code, _out, err = self.run_cli(
+            "extract",
+            str(iso),
+            "-o",
+            str(in_place),
+            "--continue",
+            "--no-progress",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue(iso.is_file())
+        self.assertTrue((in_place / "PS3_GAME").is_dir())
+
+        code, out, err = self.run_cli(
+            "verify", str(in_place), "--strict", "--json"
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["output"], str(in_place))
+        self.assertTrue(payload["image"].endswith("disc.iso"))
+        self.assertEqual(payload["extra"], 0)
+
+        code, out, err = self.run_cli(
+            "verify", "--image", str(iso), "--strict", "--json"
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["output"], str(in_place))
+        self.assertTrue(payload["ok"])
+
     def test_verify_source_validation(self):
         code, _out, err = self.run_cli("verify", str(self.tmp))
-        self.assertEqual(code, 2)
-        self.assertIn("--manifest", err)
-        self.assertIn("--image", err)
+        self.assertEqual(code, 4)
+        self.assertIn("no extracted folder found", err)
+
+        isolated = self.tmp / "no-image-parent" / "folder"
+        isolated.mkdir(parents=True)
+        code, _out, err = self.run_cli("verify", str(isolated))
+        self.assertEqual(code, 3)
+        self.assertIn("no .iso image found", err)
 
         manifest = self.tmp / "empty.json"
         manifest.write_text("{}", encoding="utf-8")

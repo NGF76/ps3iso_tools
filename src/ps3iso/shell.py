@@ -849,6 +849,7 @@ class Shell:
             "  extract <path> [options]     Extract (same options as the CLI)\n"
             "  info <path>                  Show image details\n"
             "  list <path> [--tree]         List image contents\n"
+            "  verify [dir]                 Verify against the ISO in/next to it\n"
             "  verify <dir> --manifest F    Check an extracted folder\n"
             "  verify <dir> --image ISO     Verify directly against the image\n"
             "\n"

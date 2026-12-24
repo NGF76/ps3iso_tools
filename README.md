@@ -110,22 +110,38 @@ ps3iso GAME.iso -o GAME --exclude 'PS3_GAME/USRDIR/movies/**' --exclude 'PS3_UPD
 ps3iso GAME.iso -o GAME --include '*.sfo' --include '*.bin'
 ```
 
-Verify an extracted folder directly against the source image, with no manifest
+Verification is one step: select the folder containing the ISO (and its
+extracted game folder) and run `verify`. The source image and extracted files
+are discovered automatically, with no manifest, folder name or ISO name
 needed:
 
 ```sh
-# Full verification: layout, sizes, symlinks and SHA-256 hashes
-ps3iso verify GAME --image GAME.iso
+# From inside the folder containing GAME.iso and GAME/
+ps3iso verify
 
-# Omit the folder to check the default GAME folder next to GAME.iso
-ps3iso verify --image GAME.iso
+# Or pass the folder containing the ISO from anywhere
+ps3iso verify "/path/to/Game Folder"
 
-# Quick check (types and sizes only) or strict (no extra files)
-ps3iso verify GAME --image GAME.iso --quick
-ps3iso verify GAME --image GAME.iso --strict
+# Selecting the ISO file or extracted folder directly also works
+ps3iso verify GAME.iso
+ps3iso verify GAME
+```
+
+It also handles custom-named extracted folders and in-place extractions where
+`PS3_GAME/` sits directly beside the ISO. Full verification checks layout,
+sizes, symlinks and SHA-256 hashes; the ISO files themselves are ignored when
+checking for extra files in an in-place folder.
+
+```sh
+# Quick check (types and sizes only) or strict (fail on extra files)
+ps3iso verify --quick
+ps3iso verify "/path/to/Game Folder" --strict
 
 # Control parallel hashing
-ps3iso verify GAME --image GAME.iso --jobs 4
+ps3iso verify "/path/to/Game Folder" --jobs 4
+
+# Explicit image or extracted folder still works
+ps3iso verify GAME --image GAME.iso
 ```
 
 Alternatively, create a SHA-256 manifest during extraction and verify against
@@ -164,6 +180,7 @@ Verification options:
 | --- | --- |
 | `--manifest FILE` | Verify against a manifest JSON written by `extract --manifest`. |
 | `-i, --image IMAGE` | Verify directly against the source ISO, split image or image folder. |
+| `[folder]` | Folder containing the ISO/extracted game, extracted folder, or ISO file (default: current folder). |
 | `--quick` | Check entry types and sizes without hashing file contents. |
 | `--strict` | Fail when the extracted folder contains entries not present in the source. |
 | `-j, --jobs N` | Number of files to hash in parallel (default: up to 4). |
@@ -196,6 +213,7 @@ ps3iso [~]> saved
 Shell commands:
 
 * `extract`, `info`, `list`, `verify` — the normal commands (all options work)
+* `verify` — verify the extracted game in the selected folder automatically
 * `<path>` — a bare path is a shortcut for `extract`
 * `cd [dir]`, `pwd`, `ls [dir]`, `clear`
 * `save [--force] <name> <command...>` — save a command

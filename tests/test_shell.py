@@ -146,6 +146,24 @@ class ShellTests(unittest.TestCase):
         self.assertIn("Would extract", stdout.getvalue())
         self.assertFalse((self.tmp / "shell-game").exists())
 
+    def test_verify_in_selected_folder(self):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = self.shell.execute(
+                "extract %s --no-progress" % self.iso
+            )
+        self.assertEqual(code, 0)
+        code = self.shell.execute("cd %s" % self.tmp)
+        self.assertEqual(code, 0)
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = self.shell.execute("verify --json")
+        self.assertEqual(code, 0)
+        payload = json.loads(stdout.getvalue())
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["output"], str(self.tmp / "shell-game"))
+        self.assertTrue(payload["image"].endswith("shell-game.iso"))
+
     def test_navigation_and_unknown_commands(self):
         code = self.shell.execute("cd %s" % self.tmp)
         self.assertEqual(code, 0)

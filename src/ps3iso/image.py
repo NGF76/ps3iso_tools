@@ -60,6 +60,30 @@ def _list_directory(path: Path) -> List[str]:
         raise ImageError("cannot inspect image folder %s: %s" % (path, exc)) from exc
 
 
+def find_images(directory: str | Path) -> List[Path]:
+    """Return one path per ISO file or split-image set in *directory*."""
+
+    given = Path(directory).expanduser()
+    try:
+        entries = sorted(given.iterdir())
+    except OSError as exc:
+        raise ImageError("cannot inspect image folder %s: %s" % (given, exc)) from exc
+    images = {}
+    for entry in entries:
+        try:
+            is_file = entry.is_file()
+        except OSError:
+            is_file = False
+        if not is_file:
+            continue
+        match = _PART_RE.match(entry.name)
+        if match:
+            images.setdefault(match.group("base").lower(), given / match.group("base"))
+        elif entry.suffix.lower() == ".iso":
+            images.setdefault(entry.name.lower(), entry)
+    return sorted(images.values(), key=lambda image: image.name.casefold())
+
+
 def resolve_image_path(path: str) -> str:
     """Accept either an image or a directory containing exactly one image.
 
@@ -75,33 +99,16 @@ def resolve_image_path(path: str) -> str:
     if not is_directory:
         return path
 
-    images = {}
-    try:
-        entries = sorted(given.iterdir())
-    except OSError as exc:
-        raise ImageError("cannot inspect image folder %s: %s" % (given, exc)) from exc
-    for entry in entries:
-        try:
-            is_file = entry.is_file()
-        except OSError:
-            is_file = False
-        if not is_file:
-            continue
-        match = _PART_RE.match(entry.name)
-        if match:
-            images.setdefault(match.group("base").lower(), given / match.group("base"))
-        elif entry.suffix.lower() == ".iso":
-            images.setdefault(entry.name.lower(), entry)
-
+    images = find_images(given)
     if not images:
         raise ImageError("no .iso image found in %s" % given)
     if len(images) > 1:
-        names = ", ".join(sorted(image.name for image in images.values()))
+        names = ", ".join(image.name for image in images)
         raise ImageError(
             "multiple images found in %s (%s); pass one explicitly"
             % (given, names)
         )
-    return str(next(iter(images.values())))
+    return str(images[0])
 
 
 def discover_parts(path: str) -> List[Path]:

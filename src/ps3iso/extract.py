@@ -29,7 +29,7 @@ from .errors import (
     UsageError,
 )
 from .filesystem import Filesystem, Node
-from .image import resolve_image_path
+from .image import find_images, resolve_image_path
 from .sfo import parse_sfo
 from .style import Theme, resolve_color_mode
 from .util import (
@@ -1094,6 +1094,158 @@ def _check_output_directory(output_path: Path) -> None:
         raise ExtractionError("output is not a directory: %s" % output_path)
 
 
+def _looks_like_extracted_folder(path: Path) -> bool:
+    """Return whether *path* has the markers of an extracted PS3 disc root."""
+
+    try:
+        if not path.is_dir():
+            return False
+        game = path / "PS3_GAME"
+        if game.is_dir() and not game.is_symlink():
+            return True
+        disc = path / "PS3_DISC.SFB"
+        return disc.is_file() and not disc.is_symlink()
+    except OSError:
+        return False
+
+
+def _default_or_in_place_output(image: Path) -> Path:
+    """Pick the default extracted folder next to *image*, or its parent."""
+
+    default = default_output_path(str(image))
+    if default.is_dir():
+        return default
+    if _looks_like_extracted_folder(image.parent):
+        return image.parent
+    return default
+
+
+def _select_extracted_folder(folder: Path, image: Path) -> Path:
+    """Find the extracted disc folder inside a folder holding *image*."""
+
+    default = default_output_path(str(image))
+    if default.is_dir():
+        return default
+    try:
+        children = sorted(folder.iterdir(), key=lambda entry: entry.name.casefold())
+    except OSError as exc:
+        raise ExtractionError(
+            "cannot inspect folder %s: %s" % (folder, exc)
+        ) from exc
+    candidates = []
+    for child in children:
+        if (
+            child.is_dir()
+            and not child.is_symlink()
+            and _looks_like_extracted_folder(child)
+        ):
+            candidates.append(child)
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        names = ", ".join(candidate.name for candidate in candidates)
+        raise ExtractionError(
+            "multiple extracted folders found in %s (%s); pass the folder "
+            "explicitly" % (folder, names)
+        )
+    raise ExtractionError(
+        "no extracted folder found for %s in %s (expected %s); extract it first"
+        % (image.name, folder, default)
+    )
+
+
+def _find_matching_parent_image(folder: Path) -> Path:
+    """Find the source image next to an extracted folder."""
+
+    parent = folder.parent
+    if parent == folder:
+        images: List[Path] = []
+    else:
+        images = find_images(parent)
+    if not images:
+        raise ImageError(
+            "no .iso image found in %s or its parent folder; pass --image IMAGE"
+            % folder
+        )
+    matching = [
+        image
+        for image in images
+        if default_output_path(str(image)).name.casefold()
+        == folder.name.casefold()
+    ]
+    if len(matching) == 1:
+        return matching[0]
+    if len(images) == 1:
+        return images[0]
+    names = ", ".join(image.name for image in images)
+    raise ImageError(
+        "multiple images found next to %s (%s); pass --image IMAGE"
+        % (folder, names)
+    )
+
+
+def resolve_verify_targets(
+    output: Optional[str | Path] = None,
+    image: Optional[str | Path] = None,
+) -> Tuple[Path, Path]:
+    """Resolve the extracted folder and source image used by ``verify``.
+
+    The user can select a folder containing an ISO and its extracted folder,
+    an extracted folder next to its ISO, an image file, or a folder with the
+    extraction in place.  Explicit ``--image`` and output arguments still take
+    priority.
+    """
+
+    if image is not None:
+        resolved = Path(resolve_image_path(str(image))).expanduser()
+        if output is not None:
+            return Path(output).expanduser(), resolved
+        return _default_or_in_place_output(resolved), resolved
+
+    selected = Path(output).expanduser() if output is not None else Path.cwd()
+    if not selected.is_absolute():
+        selected = Path.cwd() / selected
+    if not selected.exists():
+        raise ExtractionError("output directory does not exist: %s" % selected)
+    if not selected.is_dir():
+        resolved = Path(resolve_image_path(str(selected))).expanduser()
+        return _default_or_in_place_output(resolved), resolved
+
+    inside_images = find_images(selected)
+    selected_is_root = _looks_like_extracted_folder(selected)
+    if inside_images:
+        if selected_is_root:
+            if len(inside_images) == 1:
+                return selected, inside_images[0]
+            names = ", ".join(item.name for item in inside_images)
+            raise ImageError(
+                "multiple images found in %s (%s); pass one explicitly"
+                % (selected, names)
+            )
+        chosen: Optional[Path] = None
+        if len(inside_images) == 1:
+            chosen = inside_images[0]
+        else:
+            with_output = [
+                item
+                for item in inside_images
+                if default_output_path(str(item)).is_dir()
+            ]
+            if len(with_output) == 1:
+                chosen = with_output[0]
+            else:
+                names = ", ".join(item.name for item in inside_images)
+                raise ImageError(
+                    "multiple images found in %s (%s); pass one explicitly"
+                    % (selected, names)
+                )
+        assert chosen is not None
+        return _select_extracted_folder(selected, chosen), chosen
+
+    source = _find_matching_parent_image(selected)
+    return selected, source
+
+
 def _run_hash_jobs(
     jobs: Sequence[Callable[[], str]], workers: Optional[int]
 ) -> List[Tuple[Optional[str], Optional[str]]]:
@@ -1569,7 +1721,24 @@ def verify_image(
                 check.errors.append("checksum mismatch: %s" % relative)
 
         actual = _actual_paths(output_path, check.errors)
-        check.extra = len(actual - expected)
+        # When the image and extraction share a folder, its own image files
+        # are expected residents of the output folder, not extra files.
+        ignored: set = set()
+        image_reader = getattr(fs, "image", None)
+        if image_reader is not None:
+            try:
+                resolved_output = output_path.resolve()
+            except OSError:
+                resolved_output = output_path.absolute()
+            for part in getattr(image_reader, "parts", []):
+                try:
+                    relative_part = part.resolve().relative_to(resolved_output)
+                except (OSError, ValueError):
+                    continue
+                parts = relative_part.parts
+                for index in range(1, len(parts) + 1):
+                    ignored.add("/".join(parts[:index]))
+        check.extra = len(actual - expected - ignored)
         if strict and check.extra:
             check.errors.append(
                 "%d file(s)/folder(s) in the output are not present in the image"

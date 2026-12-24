@@ -15,9 +15,9 @@ from .errors import ExtractionError, Ps3IsoError, UsageError
 from .extract import (
     Options,
     collect_info,
-    default_output_path,
     extract,
     iter_list_entries,
+    resolve_verify_targets,
     verify_image,
     verify_manifest,
 )
@@ -113,8 +113,8 @@ def _build_parser(theme: Optional[Theme] = None) -> argparse.ArgumentParser:
             "  ps3iso game.iso -o Blur --manifest Blur.json\n"
             "  ps3iso info game.iso\n"
             "  ps3iso list game.iso --tree\n"
+            '  ps3iso verify "/games/Blur"          verify in one step\n'
             "  ps3iso verify Blur --manifest Blur.json\n"
-            "  ps3iso verify Blur --image Blur.iso\n"
             "  ps3iso shell\n"
             "\n"
             "Output is plain when piped. Use --color always|never to override "
@@ -347,16 +347,23 @@ def _build_parser(theme: Optional[Theme] = None) -> argparse.ArgumentParser:
     # -- verify -------------------------------------------------------------
     verify_parser = subparsers.add_parser(
         "verify",
-        help="verify an extracted folder against a manifest or image",
+        help="verify extracted files against their image or a manifest",
         description=(
-            "Check an extracted folder against a manifest or directly "
-            "against the source PS3 image."
+            "Verify an extracted game folder against its source image or a "
+            "manifest.\n\n"
+            "Just select the folder containing the ISO and its extracted "
+            "folder and run again:\n"
+            "  ps3iso verify\n"
+            "  ps3iso verify \"/path/to/Game Folder\"\n"
+            "The ISO, extracted folder and in-place extraction are found "
+            "automatically."
         ),
         epilog=(
             "examples:\n"
-            "  ps3iso verify Blur --manifest Blur.json\n"
-            "  ps3iso verify Blur --image Blur.iso\n"
+            "  ps3iso verify\n"
+            '  ps3iso verify "/games/Blur"\n'
             "  ps3iso verify --image Blur.iso\n"
+            "  ps3iso verify Blur --manifest Blur.json\n"
             "  ps3iso verify Blur --image Blur.iso --quick\n"
             "  ps3iso verify Blur --image Blur.iso --strict\n"
         ),
@@ -366,8 +373,8 @@ def _build_parser(theme: Optional[Theme] = None) -> argparse.ArgumentParser:
         "output",
         nargs="?",
         help=(
-            "extracted game folder (default: manifest output path, or the "
-            "default folder next to --image)"
+            "folder containing the ISO/extracted game, extracted folder, or "
+            "ISO file (default: current folder)"
         ),
     )
     input_group.add_argument(
@@ -947,8 +954,6 @@ def _command_verify(args: argparse.Namespace) -> int:
     image = args.image
     if manifest and image:
         raise UsageError("--manifest and --image cannot be used together")
-    if not manifest and not image:
-        raise UsageError("verify requires --manifest FILE or --image IMAGE")
 
     output = args.output
     if manifest is not None:
@@ -980,12 +985,11 @@ def _command_verify(args: argparse.Namespace) -> int:
         source_display = str(manifest)
         extra_note = "%d not listed in the manifest" % check.extra
     else:
-        assert image is not None
-        if not output:
-            output = str(default_output_path(resolve_image_path(image)))
+        output_path, image_path = resolve_verify_targets(output, image)
+        output = str(output_path)
         check = verify_image(
-            output,
-            image,
+            output_path,
+            str(image_path),
             filesystem=args.filesystem,
             quick=args.quick,
             strict=args.strict,
@@ -995,14 +999,14 @@ def _command_verify(args: argparse.Namespace) -> int:
         source_display = (
             str(check.image)
             if check.image is not None
-            else str(Path(image).expanduser())
+            else str(image_path)
         )
         extra_note = "%d not present in the image" % check.extra
 
     if args.json:
         payload = {
             "manifest": str(manifest) if manifest is not None else None,
-            "image": source_display if image is not None else None,
+            "image": source_display if check.image is not None else None,
             "output": str(Path(output).expanduser()),
             "ok": check.ok,
             "mode": "quick" if args.quick else "full",
@@ -1098,7 +1102,7 @@ def _command_verify(args: argparse.Namespace) -> int:
                 % (
                     check.extra,
                     "not present in the image"
-                    if image is not None
+                    if manifest is None
                     else "not listed in the manifest",
                 )
             )
