@@ -193,6 +193,8 @@ class ShellTests(unittest.TestCase):
         shell._print_banner()
         self.assertIn("\x1b[", out.getvalue())
         rendered = re.sub(r"\x1b\[[0-9;]*m", "", out.getvalue())
+        self.assertIn("ORBIT CONTROLS", rendered)
+        self.assertTrue("✦" in rendered or "*" in rendered)
         for hint in ("Tab", "Ctrl+R", "help", "saved", "exit"):
             self.assertIn(hint, rendered)
 
@@ -200,8 +202,8 @@ class ShellTests(unittest.TestCase):
         self.assertIn("\x1b[", prompt)
         visible = re.sub(r"\x1b\[[0-9;]*m", "", prompt)
         visible = visible.replace("\001", "").replace("\002", "")
-        self.assertTrue(visible.startswith("ps3iso ["))
-        self.assertTrue(visible.endswith("]> "))
+        self.assertTrue(visible.startswith(("◉ ps3iso [", "o ps3iso [")))
+        self.assertTrue(visible.endswith(("] ➜ ", "] -> ")))
 
     def test_saved_command_recursion_is_stopped(self):
         self.assertEqual(self.shell.execute("save loop loop"), 0)

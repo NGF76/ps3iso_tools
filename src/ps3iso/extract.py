@@ -1003,9 +1003,17 @@ class Progress:
             filled_char, empty_char = "█", "░"
         else:
             filled_char, empty_char = "#", "-"
-        bar = theme.gradient(filled_char * filled) + theme.dim(
-            empty_char * (bar_width - filled)
-        )
+        if 0 < filled < bar_width:
+            comet = theme.icon("star") or filled_char
+            bar = (
+                theme.gradient(filled_char * (filled - 1))
+                + theme.starlight(comet)
+                + theme.dim(empty_char * (bar_width - filled))
+            )
+        else:
+            bar = theme.gradient(filled_char * filled) + theme.dim(
+                empty_char * (bar_width - filled)
+            )
         if self.total_bytes > 0:
             amount = "%s / %s" % (
                 human_size(self.bytes),

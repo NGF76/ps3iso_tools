@@ -115,7 +115,7 @@ class StyleTests(unittest.TestCase):
         self.assertIn("\x1b[", lines[3])  # command name in commands section
         self.assertIn("\x1b[", lines[6])  # standalone option line
         self.assertIn("\x1b[", lines[8])  # option with inline description
-        self.assertNotIn("\x1b[36m", lines[11])  # examples stay plain
+        self.assertIn("\x1b[", lines[11])  # example command is highlighted
 
     def test_cosmic_brand_header_alignment_and_fallbacks(self):
         for unicode in (True, False):
@@ -124,7 +124,7 @@ class StyleTests(unittest.TestCase):
                 theme, "1.2.3", "NGF76", "First line\nSecond line"
             )
             lines = header.splitlines()
-            frame = lines[:4]
+            frame = lines[:7]  # starfield, frame, horizon, frame, starfield
             widths = [theme.visible_len(line) for line in frame]
             self.assertEqual(len(set(widths)), 1, widths)
             rendered = _ANSI_RE.sub("", header)
@@ -132,12 +132,35 @@ class StyleTests(unittest.TestCase):
             self.assertIn("NGF76", rendered)
             self.assertIn("First line", rendered)
             self.assertIn("Second line", rendered)
+            self.assertIn("ARCHIVE GATE", rendered)
             if unicode:
                 self.assertIn("✦", rendered)
+                self.assertIn("✧", rendered)
                 self.assertIn("╭", rendered)
             else:
                 self.assertNotIn("✦", rendered)
                 self.assertIn("+", rendered)
+
+    def test_starfield_and_constellation_are_adaptive(self):
+        rich = Theme(color=True, unicode=True, tty=True)
+        field = rich.starfield(58)
+        self.assertEqual(rich.visible_len(field), 58)
+        self.assertIn("✦", _ANSI_RE.sub("", field))
+        self.assertIn("\x1b[", field)
+        reversed_field = rich.starfield(58, reverse=True)
+        self.assertEqual(rich.visible_len(reversed_field), 58)
+        self.assertNotEqual(_ANSI_RE.sub("", field), _ANSI_RE.sub("", reversed_field))
+
+        ascii_field = Theme(color=True, unicode=False, tty=True).starfield(58)
+        rendered = _ANSI_RE.sub("", ascii_field)
+        self.assertEqual(len(rendered), 58)
+        self.assertTrue(set(rendered) <= {" ", ".", "*", "+"})
+
+        rule = rich.constellation(48, "✦")
+        self.assertEqual(rich.visible_len(rule), 48)
+        self.assertIn("✦", _ANSI_RE.sub("", rule))
+        plain = Theme(color=False, unicode=False)
+        self.assertEqual(plain.constellation(12, "*"), "-" * 12)
 
     def test_gradient_spans_nebula_colors_without_changing_text(self):
         theme = Theme(color=True, unicode=True, tty=True)
@@ -223,6 +246,7 @@ class StyleTests(unittest.TestCase):
         output = stream.getvalue()
         self.assertIn("\x1b[", output)
         self.assertIn("█", output)
+        self.assertIn("✦", output)
         self.assertIn("40%", output)
         self.assertIn("…", output)
         frames = [part for part in output.split("\r") if part.strip()]

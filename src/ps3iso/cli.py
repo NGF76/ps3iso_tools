@@ -601,9 +601,8 @@ def _format_info(info: dict, theme: Optional[Theme] = None) -> str:
         header = separator.join(header_parts)
         beacon = theme.magenta(theme.icon("orbit"))
         lines.append("  " + beacon + "  " + header)
-        lines.append(
-            "  " + theme.rule(min(64, max(46, theme.visible_len(header) + 4)))
-        )
+        rule_width = min(64, max(46, theme.visible_len(header) + 4))
+        lines.append("  " + theme.constellation(rule_width, theme.icon("star")))
     rows: List[Tuple[str, str]] = []
     for label, value in _info_rows(info):
         if label == "Filesystem":
@@ -630,7 +629,7 @@ def _extract_summary(result, args, theme: Theme) -> None:
     if label:
         headline += "  " + theme.starlight(label)
     print(headline)
-    print("  " + theme.rule(46))
+    print("  " + theme.constellation(48, theme.icon("star")))
 
     rows: List[Tuple[str, str]] = [
         ("Filesystem", theme.info(result.filesystem)),
@@ -822,6 +821,14 @@ def _tree_rows(entries: list, theme: Theme):
             else:
                 name = theme.starlight(child["name"])
                 size = human_size(child.get("size") or 0)
+            if theme.rich:
+                if kind == "dir":
+                    mark = theme.violet(theme.icon("gate"))
+                elif kind == "symlink":
+                    mark = theme.magenta(theme.icon("orbit"))
+                else:
+                    mark = theme.muted(theme.icon("spark"))
+                name = mark + " " + name
             left = theme.dim(prefix) + theme.violet(connector) + name
             rows.append((theme.visible_len(left), left, size))
             if kind == "dir":
@@ -898,16 +905,27 @@ def _command_list(args: argparse.Namespace) -> int:
                 path = entry["path"]
                 kind = entry["type"]
                 if kind == "dir":
-                    print(out_theme.accent(path + "/") if out_theme.color else path + "/")
+                    shown = path + "/"
+                    if out_theme.rich:
+                        print(
+                            "%s %s"
+                            % (
+                                out_theme.violet(out_theme.icon("gate")),
+                                out_theme.accent(shown),
+                            )
+                        )
+                    else:
+                        print(shown)
                 elif kind == "symlink":
                     target = entry.get("target") or ""
-                    if out_theme.color:
+                    if out_theme.rich:
                         print(
-                            "%s%s%s"
+                            "%s %s%s%s"
                             % (
-                                path,
+                                out_theme.magenta(out_theme.icon("orbit")),
+                                out_theme.magenta(path),
                                 out_theme.dim(" -> "),
-                                out_theme.magenta(target),
+                                out_theme.info(target),
                             )
                         )
                     else:
@@ -915,8 +933,9 @@ def _command_list(args: argparse.Namespace) -> int:
                 else:
                     if out_theme.rich:
                         print(
-                            "%s  %s"
+                            "%s %s  %s"
                             % (
+                                out_theme.muted(out_theme.icon("spark")),
                                 out_theme.violet(
                                     "%10s" % human_size(entry["size"])
                                 ),
@@ -1034,7 +1053,7 @@ def _command_verify(args: argparse.Namespace) -> int:
                     out_theme.success("Verification passed"),
                 )
             )
-            print("  " + out_theme.rule(46))
+            print("  " + out_theme.constellation(48, out_theme.icon("diamond")))
             rows = [
                 (
                     "Mode",
@@ -1065,7 +1084,10 @@ def _command_verify(args: argparse.Namespace) -> int:
             ),
             file=sys.stderr,
         )
-        print("  " + err_theme.rule(46), file=sys.stderr)
+        print(
+            "  " + err_theme.constellation(48, err_theme.icon("diamond")),
+            file=sys.stderr,
+        )
         _print_rows(
             [
                 ("Checked", "%d entries" % check.checked),

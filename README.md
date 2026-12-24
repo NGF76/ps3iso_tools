@@ -79,9 +79,11 @@ ps3iso GAME.iso -o GAME_NAME --json
 ### Display and colors
 
 On an interactive terminal, ps3iso wears a cosmic 256-color interface: a
-spectral aurora banner, orbital rules, neon summary rails, celestial status
-symbols, a gradient progress bar and a luminous shell prompt. Plain output
-stays clean and script-friendly, while rich output adapts automatically:
+starfield-framed aurora banner with a spectral horizon, constellation rules
+that divide summaries, a neon data-spine rail, type-aware celestial glyphs in
+trees and listings, a comet-tipped gradient progress bar, and a luminous
+orbital prompt with an `ORBIT CONTROLS` shell guide. Plain output stays clean
+and script-friendly, while rich output adapts automatically:
 
 * Colors are disabled when output is piped, when `NO_COLOR` is set, or when
   `TERM=dumb`. `--color always` and `--color never` override the automatic
@@ -193,22 +195,26 @@ prompt with command history and saved commands:
 
 ```text
 $ ps3iso
+  ·   ✦      ·     ✧       ·      ✦       ·     ✧      ·
   ╭─ ✦ ──────────────────────────────────────────── ✧ ─╮
   │ ❖  PS3ISO  // ARCHIVE GATE                  v0.1.0 │
+  │ ────────────────────────────────────────────────── │
   │ Developed by NGF76                       XENO CORE │
   ╰─ ✧ ──────────────────────────────────────────── ✦ ─╯
+  ·      ✧     ·       ✦      ·       ✧     ·      ✦   ·
   Interactive PS3 ISO shell
 
-  ✧  Tab       Complete commands, options and paths
-  ✧  Ctrl+R    Search command history
-  ✧  help      Show commands
-  ✧  saved     List saved commands
-  ✧  exit      Leave the shell
+  ◉  ORBIT CONTROLS
+  ├─ ✧  Tab       Complete commands, options and paths
+  ├─ ✧  Ctrl+R    Search command history
+  ├─ ✧  help      Show commands
+  ├─ ✧  saved     List saved commands
+  └─ ✧  exit      Leave the shell
 
-ps3iso [~]> save blur /games/Blur
+◉ ps3iso [~] ➜ save blur /games/Blur
 Saved blur: /games/Blur
-ps3iso [~]> blur --dry-run
-ps3iso [~]> saved
+◉ ps3iso [~] ➜ blur --dry-run
+◉ ps3iso [~] ➜ saved
 ```
 
 Shell commands:

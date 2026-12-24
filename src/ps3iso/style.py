@@ -215,6 +215,61 @@ class Theme:
         char = self.icon("separator") or "-"
         return self.gradient(char * max(1, width))
 
+    def constellation(self, width: int = 46, glyph: Optional[str] = None) -> str:
+        """Render a gradient rule with a luminous star at its centre."""
+
+        width = max(3, int(width))
+        if not self.rich:
+            return self.rule(width)
+        marker = glyph if glyph is not None else self.icon("star")
+        if not marker or self.visible_len(marker) + 4 > width:
+            return self.rule(width)
+        separator = self.icon("separator") or "-"
+        remaining = width - self.visible_len(marker) - 2
+        left = remaining // 2
+        right = remaining - left
+        return (
+            self.gradient(separator * left)
+            + " "
+            + self.starlight(marker)
+            + " "
+            + self.gradient(separator * right)
+        )
+
+    def starfield(self, width: int = 58, *, reverse: bool = False) -> str:
+        """Build a deterministic strip of distant stars and motes."""
+
+        width = max(0, int(width))
+        if width == 0:
+            return ""
+        if self.unicode:
+            star, spark, mote = "✦", "✧", "·"
+        else:
+            star, spark, mote = "*", "+", "."
+        slots = (0, 4, 11, 18, 26, 33, 41, 48, 55)
+        glyphs = (mote, star, mote, spark, mote, star, mote, spark, mote)
+        cells = [" "] * width
+        span = max(1, slots[-1])
+        for slot, glyph in zip(slots, glyphs):
+            position = round(slot * max(0, width - 1) / span)
+            if position < width:
+                cells[position] = glyph
+        if reverse:
+            cells.reverse()
+        if not self.color:
+            return "".join(cells)
+        colored = []
+        for cell in cells:
+            if cell == mote:
+                colored.append(self.paint(cell, "2", _MUTED))
+            elif cell == star:
+                colored.append(self.paint(cell, "1", _CYAN))
+            elif cell == spark:
+                colored.append(self.paint(cell, "1", _MAGENTA))
+            else:
+                colored.append(cell)
+        return "".join(colored)
+
     def visible_len(self, text: str) -> int:
         return len(_ANSI_RE.sub("", text))
 
@@ -302,11 +357,15 @@ def brand_header(
     )
     bottom_content = author_line + " " * gap + right_tag
 
+    horizon = theme.gradient(h * content_width)
     lines = [
+        "  " + theme.starfield(width),
         border(tl, tr, star, spark),
         interior(top_content),
+        interior(horizon),
         interior(bottom_content),
         border(bl, br, spark, star),
+        "  " + theme.starfield(width, reverse=True),
     ]
     if tagline:
         for line in tagline.splitlines():
@@ -372,7 +431,7 @@ def style_help_text(text: str, theme: Optional[Theme]) -> str:
     for line in text.splitlines():
         stripped = line.strip()
         if stripped.startswith("usage:"):
-            prefix = theme.heading("usage:")
+            prefix = theme.gradient("usage:", bold=True)
             rest = line[line.index("usage:") + len("usage:") :]
             match = re.match(r"(\s+)(\S+)(.*)$", rest)
             if match:
@@ -387,20 +446,40 @@ def style_help_text(text: str, theme: Optional[Theme]) -> str:
             and len(stripped) <= 40
         ):
             section = stripped[:-1].strip().lower()
-            line = theme.heading(line)
+            line = theme.gradient(line, bold=True)
         else:
             match = _OPTION_LINE_RE.match(line)
             if match:
                 indent, invocation, gap, description = match.groups()
                 if invocation.startswith("-"):
-                    line = indent + theme.info(invocation) + gap + description
-                elif section and section != "examples":
+                    line = indent + theme.accent(invocation) + gap + description
+                elif section == "examples":
+                    example = re.match(r"^(ps3iso)(\s+.*)$", invocation)
+                    if example:
+                        command, tail = example.groups()
+                        line = (
+                            indent
+                            + theme.accent(command)
+                            + theme.starlight(tail)
+                            + gap
+                            + description
+                        )
+                elif section:
                     line = indent + theme.info(invocation) + gap + description
             else:
                 standalone = _STANDALONE_OPTION_RE.match(line)
                 if standalone:
                     indent, invocation = standalone.groups()
-                    line = indent + theme.info(invocation)
+                    line = indent + theme.accent(invocation)
+                elif section == "examples":
+                    example = re.match(r"^(\s+)(ps3iso)(\s+.*)$", line)
+                    if example:
+                        indent, command, tail = example.groups()
+                        line = (
+                            indent
+                            + theme.accent(command)
+                            + theme.starlight(tail)
+                        )
         lines.append(line)
     return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
 

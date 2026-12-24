@@ -368,7 +368,17 @@ class Shell:
         return 0
 
     def _cmd_pwd(self) -> int:
-        self._print(str(Path.cwd()))
+        path = str(Path.cwd())
+        if self.theme.rich:
+            self._print(
+                "  %s  %s"
+                % (
+                    self.theme.violet(self.theme.icon("orbit")),
+                    self.theme.info(path),
+                )
+            )
+        else:
+            self._print(path)
         return 0
 
     def _cmd_ls(self, args: Sequence[str]) -> int:
@@ -387,16 +397,26 @@ class Shell:
         for entry in entries:
             if entry.is_dir():
                 name = entry.name + "/"
-                self._print(theme.accent(name) if theme.color else name)
+                if theme.rich:
+                    self._print(
+                        "%s %s"
+                        % (
+                            theme.violet(theme.icon("gate")),
+                            theme.accent(name),
+                        )
+                    )
+                else:
+                    self._print(name)
             elif entry.is_symlink():
                 try:
                     link = os.readlink(entry.path)
                 except OSError:
                     link = "?"
-                if theme.color:
+                if theme.rich:
                     self._print(
-                        "%s%s%s"
+                        "%s %s%s%s"
                         % (
+                            theme.magenta(theme.icon("orbit")),
                             theme.magenta(entry.name),
                             theme.dim(" -> "),
                             theme.info(link),
@@ -405,7 +425,12 @@ class Shell:
                 else:
                     self._print("%s -> %s" % (entry.name, link))
             else:
-                self._print(entry.name)
+                if theme.rich:
+                    self._print(
+                        "%s %s" % (theme.muted(theme.icon("spark")), entry.name)
+                    )
+                else:
+                    self._print(entry.name)
         return 0
 
     def _cmd_clear(self) -> int:
@@ -454,9 +479,17 @@ class Shell:
         start = max(0, len(self.history) - count)
         for index, line in enumerate(self.history[start:], start=start + 1):
             number = "%5d" % index
-            if self.theme.color:
-                number = self.theme.dim(number)
-            self._print("%s  %s" % (number, line))
+            if self.theme.rich:
+                self._print(
+                    "  %s  %s  %s"
+                    % (
+                        self.theme.muted(self.theme.icon("spark")),
+                        self.theme.violet(number),
+                        self.theme.starlight(line),
+                    )
+                )
+            else:
+                self._print("%s  %s" % (number, line))
         return 0
 
     def _cmd_save(self, args: Sequence[str]) -> int:
@@ -494,9 +527,19 @@ class Shell:
         width = max(len(name) for name in self.saved)
         for name in sorted(self.saved, key=str.lower):
             label = "%-*s" % (width, name)
-            if self.theme.color:
-                label = self.theme.accent(label)
-            self._print("%s  %s" % (label, _join_tokens(self.saved[name])))
+            if self.theme.rich:
+                self._print(
+                    "  %s  %s  %s"
+                    % (
+                        self.theme.violet(self.theme.icon("spark")),
+                        self.theme.accent(label),
+                        self.theme.starlight(
+                            _join_tokens(self.saved[name])
+                        ),
+                    )
+                )
+            else:
+                self._print("%s  %s" % (label, _join_tokens(self.saved[name])))
         return 0
 
     def _cmd_run(self, args: Sequence[str]) -> int:
@@ -647,17 +690,31 @@ class Shell:
                 )
             )
             self._print("")
-            for key, description in (
+            self._print(
+                "  %s  %s"
+                % (
+                    theme.magenta(theme.icon("orbit")),
+                    theme.gradient("ORBIT CONTROLS", bold=True),
+                )
+            )
+            hints = (
                 ("Tab", "Complete commands, options and paths"),
                 ("Ctrl+R", "Search command history"),
                 ("help", "Show commands"),
                 ("saved", "List saved commands"),
                 ("exit", "Leave the shell"),
-            ):
+            )
+            for index, (key, description) in enumerate(hints):
+                last = index == len(hints) - 1
+                if theme.unicode:
+                    branch = "└─" if last else "├─"
+                else:
+                    branch = "`--" if last else "|--"
                 self._print(
-                    "  %s  %s  %s"
+                    "  %s %s  %s  %s"
                     % (
-                        theme.violet(theme.icon("spark")),
+                        theme.violet(branch),
+                        theme.magenta(theme.icon("spark")),
                         theme.accent(key.ljust(8)),
                         description,
                     )
@@ -691,11 +748,13 @@ class Shell:
                 return "\001" + text + "\002"
             return text
 
-        return "%s %s%s%s " % (
+        return "%s %s %s%s%s %s " % (
+            wrap(self.theme.magenta(self.theme.icon("orbit") or "*")),
             wrap(self.theme.gradient("ps3iso", bold=True)),
             wrap(self.theme.violet("[")),
             wrap(self.theme.info(label)),
-            wrap(self.theme.violet("]") + self.theme.accent(">")),
+            wrap(self.theme.violet("]")),
+            wrap(self.theme.accent(self.theme.icon("arrow") or ">")),
         )
 
     # ------------------------------------------------------------------
