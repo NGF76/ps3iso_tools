@@ -286,6 +286,127 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("checksum mismatch", err)
 
+    def test_verify_directly_against_image(self):
+        output = self.tmp / "image-verify"
+        code, _out, err = self.run_cli(
+            "extract", str(self.iso), "-o", str(output), "--no-progress"
+        )
+        self.assertEqual(code, 0, err)
+
+        # The containing folder also works instead of naming the ISO.
+        code, out, err = self.run_cli(
+            "verify", str(output), "--image", str(self.tmp), "--json"
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["files"], 8)
+        self.assertEqual(payload["directories"], 3)
+        self.assertEqual(payload["mode"], "full")
+        self.assertIsNone(payload["manifest"])
+        self.assertTrue(payload["image"].endswith("cli-game.iso"))
+
+        # Same size, different content: only full verification catches it.
+        target = output / "PS3_GAME/EBOOT.BIN"
+        original = target.read_bytes()
+        tampered = bytearray(original)
+        tampered[0] ^= 0xFF
+        target.write_bytes(bytes(tampered))
+
+        code, out, err = self.run_cli(
+            "verify", str(output), "--image", str(self.iso), "--quick", "--json"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue(json.loads(out)["ok"])
+
+        code, out, _err = self.run_cli(
+            "verify", str(output), "--image", str(self.iso), "--json"
+        )
+        self.assertEqual(code, 1)
+        payload = json.loads(out)
+        self.assertFalse(payload["ok"])
+        self.assertTrue(
+            any("checksum mismatch" in error for error in payload["errors"]),
+            payload["errors"],
+        )
+        target.write_bytes(original)
+
+        (output / "extra.txt").write_text("extra", encoding="utf-8")
+        code, out, err = self.run_cli(
+            "verify", str(output), "--image", str(self.iso), "--json"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["extra"], 1)
+        code, out, _err = self.run_cli(
+            "verify",
+            str(output),
+            "--image",
+            str(self.iso),
+            "--strict",
+            "--json",
+        )
+        self.assertEqual(code, 1)
+        payload = json.loads(out)
+        self.assertTrue(
+            any(
+                "not present in the image" in error
+                for error in payload["errors"]
+            ),
+            payload["errors"],
+        )
+
+        (output / "PS3_GAME/ICON0.PNG").unlink()
+        code, out, _err = self.run_cli(
+            "verify", str(output), "--image", str(self.iso), "--json"
+        )
+        self.assertEqual(code, 1)
+        payload = json.loads(out)
+        self.assertTrue(
+            any(
+                "missing file: PS3_GAME/ICON0.PNG" in error
+                for error in payload["errors"]
+            ),
+            payload["errors"],
+        )
+
+    def test_verify_image_defaults_to_folder_next_to_image(self):
+        code, _out, err = self.run_cli(str(self.iso), "--no-progress")
+        self.assertEqual(code, 0, err)
+        self.assertTrue((self.tmp / "cli-game").is_dir())
+
+        code, out, err = self.run_cli(
+            "verify", "--image", str(self.iso), "--json"
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["output"], str(self.tmp / "cli-game"))
+
+    def test_verify_source_validation(self):
+        code, _out, err = self.run_cli("verify", str(self.tmp))
+        self.assertEqual(code, 2)
+        self.assertIn("--manifest", err)
+        self.assertIn("--image", err)
+
+        manifest = self.tmp / "empty.json"
+        manifest.write_text("{}", encoding="utf-8")
+        code, _out, err = self.run_cli(
+            "verify",
+            str(self.tmp),
+            "--manifest",
+            str(manifest),
+            "--image",
+            str(self.iso),
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("cannot be used together", err)
+
+        code, _out, err = self.run_cli(
+            "verify", str(self.tmp), "--image", str(self.iso), "--jobs", "0"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("--jobs must be at least 1", err)
+
     def test_extract_verify_manifest_option(self):
         output = self.tmp / "verified-out"
         manifest = self.tmp / "verified.json"

@@ -74,7 +74,16 @@ EXTRACT_OPTIONS = [
     "--json",
     "--color",
 ]
-VERIFY_OPTIONS = ["--manifest", "--quick", "--strict", "--json", "--color"]
+VERIFY_OPTIONS = [
+    "--manifest",
+    "--image",
+    "--filesystem",
+    "--quick",
+    "--strict",
+    "--jobs",
+    "--json",
+    "--color",
+]
 LIST_OPTIONS = ["--filesystem", "--tree", "--flat", "--json", "--color"]
 SIMPLE_OPTIONS = ["--filesystem", "--json", "--color"]
 FILESYSTEM_VALUES = ["auto", "udf", "iso9660"]
@@ -775,7 +784,12 @@ class Shell:
             return _filter_prefix(COLOR_VALUES, text)
         if args and args[-1] in ("--include", "--exclude"):
             return []
-        if args and args[-1] in ("--manifest", "--verify-manifest"):
+        if args and args[-1] in (
+            "--manifest",
+            "--verify-manifest",
+            "--image",
+            "-i",
+        ):
             return self._path_completions(text)
         if text.startswith("-"):
             if command == "extract":
@@ -836,6 +850,7 @@ class Shell:
             "  info <path>                  Show image details\n"
             "  list <path> [--tree]         List image contents\n"
             "  verify <dir> --manifest F    Check an extracted folder\n"
+            "  verify <dir> --image ISO     Verify directly against the image\n"
             "\n"
             "Navigation:\n"
             "  cd [dir]   pwd   ls [dir]   clear\n"

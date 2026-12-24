@@ -16,6 +16,7 @@ from ps3iso.extract import (
     Options,
     build_plan,
     extract,
+    verify_image,
     verify_manifest,
 )
 from ps3iso.filesystem import Filesystem, Node, Segment
@@ -330,6 +331,102 @@ class ExtractionEngineTests(unittest.TestCase):
             any("checksum mismatch" in error for error in failed.errors),
             failed.errors,
         )
+
+    def test_verify_image_round_trip_and_parallel_dedupe(self):
+        image = self.tmp / "fake.iso"
+        image.write_bytes(b"fake image placeholder")
+        output = self.tmp / "verify-image-out"
+        extract(
+            str(image),
+            str(output),
+            fs=self.fs,
+            options=Options(progress=False, symlinks=True, jobs=1),
+        )
+        with mock.patch(
+            "ps3iso.filesystem.open_filesystem", return_value=self.fs
+        ):
+            check = verify_image(output, image, workers=2)
+        self.assertTrue(check.ok, check.errors)
+        self.assertEqual(check.image, image)
+        self.assertEqual(check.files, 3)
+        self.assertEqual(check.dirs, 1)
+        self.assertEqual(check.symlinks, 1)
+
+        calls = {"file": 0, "image": 0}
+        original_file = extract_module._hash_file
+        original_image = extract_module._hash_image_data
+
+        def count_file(path):
+            calls["file"] += 1
+            return original_file(path)
+
+        def count_image(fs, node):
+            calls["image"] += 1
+            return original_image(fs, node)
+
+        with mock.patch(
+            "ps3iso.filesystem.open_filesystem", return_value=self.fs
+        ), mock.patch(
+            "ps3iso.extract._hash_file", side_effect=count_file
+        ), mock.patch(
+            "ps3iso.extract._hash_image_data", side_effect=count_image
+        ):
+            check = verify_image(output, image, workers=2)
+        self.assertTrue(check.ok, check.errors)
+        # data.bin and hardlink.bin share an image source and disk inode;
+        # only data.bin and empty.bin need hashing on either side.
+        self.assertEqual(calls, {"file": 2, "image": 2})
+
+        # Same size, different content is caught by the hash.
+        (output / "sub/data.bin").write_bytes(b"HELLO\x00\x00\x00WORLD")
+        with mock.patch(
+            "ps3iso.filesystem.open_filesystem", return_value=self.fs
+        ):
+            self.assertTrue(
+                verify_image(output, image, quick=True, workers=2).ok
+            )
+            failed = verify_image(output, image, workers=2)
+        self.assertFalse(failed.ok)
+        self.assertTrue(
+            any("checksum mismatch" in error for error in failed.errors),
+            failed.errors,
+        )
+
+    def test_verify_image_reports_missing_and_extra_entries(self):
+        image = self.tmp / "fake-strict.iso"
+        image.write_bytes(b"fake image placeholder")
+        output = self.tmp / "verify-image-strict"
+        extract(
+            str(image),
+            str(output),
+            fs=self.fs,
+            options=Options(progress=False, symlinks=True, jobs=1),
+        )
+        (output / "extra.txt").write_text("extra", encoding="utf-8")
+        with mock.patch(
+            "ps3iso.filesystem.open_filesystem", return_value=self.fs
+        ):
+            check = verify_image(output, image, quick=True, workers=1)
+            self.assertTrue(check.ok, check.errors)
+            self.assertEqual(check.extra, 1)
+            strict = verify_image(
+                output, image, quick=True, strict=True, workers=1
+            )
+            self.assertFalse(strict.ok)
+            self.assertTrue(
+                any("not present in the image" in error for error in strict.errors),
+                strict.errors,
+            )
+            (output / "sub/empty.bin").unlink()
+            missing = verify_image(output, image, quick=True, workers=1)
+            self.assertFalse(missing.ok)
+            self.assertTrue(
+                any(
+                    "missing file: sub/empty.bin" in error
+                    for error in missing.errors
+                ),
+                missing.errors,
+            )
 
     def test_manifest_strict_reports_extra_files(self):
         output = self.tmp / "strict-out"

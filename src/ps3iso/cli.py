@@ -15,8 +15,10 @@ from .errors import ExtractionError, Ps3IsoError, UsageError
 from .extract import (
     Options,
     collect_info,
+    default_output_path,
     extract,
     iter_list_entries,
+    verify_image,
     verify_manifest,
 )
 from .filesystem import open_filesystem
@@ -112,6 +114,7 @@ def _build_parser(theme: Optional[Theme] = None) -> argparse.ArgumentParser:
             "  ps3iso info game.iso\n"
             "  ps3iso list game.iso --tree\n"
             "  ps3iso verify Blur --manifest Blur.json\n"
+            "  ps3iso verify Blur --image Blur.iso\n"
             "  ps3iso shell\n"
             "\n"
             "Output is plain when piped. Use --color always|never to override "
@@ -344,28 +347,42 @@ def _build_parser(theme: Optional[Theme] = None) -> argparse.ArgumentParser:
     # -- verify -------------------------------------------------------------
     verify_parser = subparsers.add_parser(
         "verify",
-        help="verify an extracted folder against a manifest",
-        description="Check files, sizes and SHA-256 hashes against a manifest.",
+        help="verify an extracted folder against a manifest or image",
+        description=(
+            "Check an extracted folder against a manifest or directly "
+            "against the source PS3 image."
+        ),
         epilog=(
             "examples:\n"
             "  ps3iso verify Blur --manifest Blur.json\n"
-            "  ps3iso verify --manifest Blur.json --quick\n"
-            "  ps3iso verify Blur --manifest Blur.json --strict\n"
+            "  ps3iso verify Blur --image Blur.iso\n"
+            "  ps3iso verify --image Blur.iso\n"
+            "  ps3iso verify Blur --image Blur.iso --quick\n"
+            "  ps3iso verify Blur --image Blur.iso --strict\n"
         ),
     )
     input_group = verify_parser.add_argument_group("input")
     input_group.add_argument(
         "output",
         nargs="?",
-        help="extracted game folder (default: the output path stored in the manifest)",
+        help=(
+            "extracted game folder (default: manifest output path, or the "
+            "default folder next to --image)"
+        ),
     )
     input_group.add_argument(
         "--manifest",
-        required=True,
         metavar="FILE",
         help="manifest JSON written by extract --manifest",
     )
-    options_group = verify_parser.add_argument_group("options")
+    input_group.add_argument(
+        "-i",
+        "--image",
+        metavar="IMAGE",
+        help="source PS3 ISO image, split image, or image folder",
+    )
+    _add_filesystem_option(input_group)
+    options_group = verify_parser.add_argument_group("verification")
     options_group.add_argument(
         "--quick",
         action="store_true",
@@ -374,7 +391,15 @@ def _build_parser(theme: Optional[Theme] = None) -> argparse.ArgumentParser:
     options_group.add_argument(
         "--strict",
         action="store_true",
-        help="fail when the folder contains files not listed in the manifest",
+        help="fail when the folder contains extra files not in the source",
+    )
+    options_group.add_argument(
+        "-j",
+        "--jobs",
+        type=int,
+        default=_default_jobs(),
+        metavar="N",
+        help="number of files to hash in parallel (default: %(default)s)",
     )
     display_group = verify_parser.add_argument_group("display")
     display_group.add_argument(
@@ -915,40 +940,79 @@ def _command_info(args: argparse.Namespace) -> int:
 
 
 def _command_verify(args: argparse.Namespace) -> int:
-    manifest = Path(args.manifest).expanduser()
+    if args.jobs < 1:
+        raise UsageError("--jobs must be at least 1")
+    workers = min(32, args.jobs)
+    manifest = Path(args.manifest).expanduser() if args.manifest else None
+    image = args.image
+    if manifest and image:
+        raise UsageError("--manifest and --image cannot be used together")
+    if not manifest and not image:
+        raise UsageError("verify requires --manifest FILE or --image IMAGE")
+
     output = args.output
-    if not output:
-        try:
-            payload = json.loads(manifest.read_text(encoding="utf-8"))
-        except OSError as exc:
-            raise ExtractionError("cannot read manifest %s: %s" % (manifest, exc))
-        except ValueError as exc:
-            raise ExtractionError(
-                "manifest %s is not valid JSON: %s" % (manifest, exc)
-            )
-        if not isinstance(payload, dict) or not payload.get("output"):
-            raise UsageError(
-                "output directory is required because the manifest has no "
-                "'output' field"
-            )
-        output = str(payload["output"])
-    check = verify_manifest(
-        output,
-        manifest,
-        quick=args.quick,
-        strict=args.strict,
-    )
+    if manifest is not None:
+        if not output:
+            try:
+                payload = json.loads(manifest.read_text(encoding="utf-8"))
+            except OSError as exc:
+                raise ExtractionError(
+                    "cannot read manifest %s: %s" % (manifest, exc)
+                ) from exc
+            except ValueError as exc:
+                raise ExtractionError(
+                    "manifest %s is not valid JSON: %s" % (manifest, exc)
+                ) from exc
+            if not isinstance(payload, dict) or not payload.get("output"):
+                raise UsageError(
+                    "output directory is required because the manifest has no "
+                    "'output' field"
+                )
+            output = str(payload["output"])
+        check = verify_manifest(
+            output,
+            manifest,
+            quick=args.quick,
+            strict=args.strict,
+            workers=workers,
+        )
+        source_label = "Manifest"
+        source_display = str(manifest)
+        extra_note = "%d not listed in the manifest" % check.extra
+    else:
+        assert image is not None
+        if not output:
+            output = str(default_output_path(resolve_image_path(image)))
+        check = verify_image(
+            output,
+            image,
+            filesystem=args.filesystem,
+            quick=args.quick,
+            strict=args.strict,
+            workers=workers,
+        )
+        source_label = "Image"
+        source_display = (
+            str(check.image)
+            if check.image is not None
+            else str(Path(image).expanduser())
+        )
+        extra_note = "%d not present in the image" % check.extra
+
     if args.json:
         payload = {
-            "manifest": str(manifest),
+            "manifest": str(manifest) if manifest is not None else None,
+            "image": source_display if image is not None else None,
             "output": str(Path(output).expanduser()),
             "ok": check.ok,
+            "mode": "quick" if args.quick else "full",
             "checked": check.checked,
             "files": check.files,
             "directories": check.dirs,
             "symlinks": check.symlinks,
             "extra": check.extra,
             "errors": check.errors,
+            "warnings": check.warnings,
         }
         print(json.dumps(payload, indent=2, ensure_ascii=False))
         return 0 if check.ok else 1
@@ -979,16 +1043,12 @@ def _command_verify(args: argparse.Namespace) -> int:
                     % (check.files, check.dirs, check.symlinks),
                 ),
                 ("Output", str(Path(output).expanduser())),
-                ("Manifest", str(manifest)),
+                (source_label, source_display),
             ]
             if check.extra:
-                rows.append(
-                    (
-                        "Extra",
-                        "%d not listed in the manifest" % check.extra,
-                    )
-                )
+                rows.append(("Extra", extra_note))
             _print_rows(rows, out_theme)
+            _print_warnings(check.warnings, theme=err_theme)
             return 0
 
         print(
@@ -1005,7 +1065,7 @@ def _command_verify(args: argparse.Namespace) -> int:
                 ("Checked", "%d entries" % check.checked),
                 ("Problems", err_theme.error(str(len(check.errors)))),
                 ("Output", str(Path(output).expanduser())),
-                ("Manifest", str(manifest)),
+                (source_label, source_display),
             ],
             err_theme,
             stream=sys.stderr,
@@ -1024,6 +1084,7 @@ def _command_verify(args: argparse.Namespace) -> int:
                 % (err_theme.dim(err_theme.icon("ellipsis")), remaining),
                 file=sys.stderr,
             )
+        _print_warnings(check.warnings, theme=err_theme)
         return 1
 
     if check.ok:
@@ -1033,9 +1094,15 @@ def _command_verify(args: argparse.Namespace) -> int:
         )
         if check.extra:
             print(
-                "Note: %d file(s)/folder(s) in the output are not listed in "
-                "the manifest." % check.extra
+                "Note: %d file(s)/folder(s) in the output are %s."
+                % (
+                    check.extra,
+                    "not present in the image"
+                    if image is not None
+                    else "not listed in the manifest",
+                )
             )
+        _print_warnings(check.warnings, theme=err_theme)
         return 0
 
     print(
@@ -1048,6 +1115,7 @@ def _command_verify(args: argparse.Namespace) -> int:
     remaining = len(check.errors) - 50
     if remaining > 0:
         print("ps3iso: ... and %d more" % remaining, file=sys.stderr)
+    _print_warnings(check.warnings, theme=err_theme)
     return 1
 
 

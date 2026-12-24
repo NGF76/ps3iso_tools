@@ -18,7 +18,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import __author__, __version__
 from .errors import (
@@ -1070,7 +1070,7 @@ class Progress:
 
 
 @dataclass
-class ManifestCheck:
+class VerificationCheck:
     ok: bool
     checked: int = 0
     files: int = 0
@@ -1079,6 +1079,46 @@ class ManifestCheck:
     extra: int = 0
     errors: List[str] = field(default_factory=list)
     manifest: Optional[Path] = None
+    image: Optional[Path] = None
+    warnings: List[str] = field(default_factory=list)
+
+
+# Kept as a public alias for code using the original result name.
+ManifestCheck = VerificationCheck
+
+
+def _check_output_directory(output_path: Path) -> None:
+    if not output_path.exists():
+        raise ExtractionError("output directory does not exist: %s" % output_path)
+    if not output_path.is_dir():
+        raise ExtractionError("output is not a directory: %s" % output_path)
+
+
+def _run_hash_jobs(
+    jobs: Sequence[Callable[[], str]], workers: Optional[int]
+) -> List[Tuple[Optional[str], Optional[str]]]:
+    """Run hash callables in parallel, returning ``(digest, error)`` results."""
+
+    if not jobs:
+        return []
+    worker_count = (
+        min(4, max(1, os.cpu_count() or 1))
+        if workers is None
+        else max(1, workers)
+    )
+    worker_count = min(worker_count, len(jobs))
+
+    def run(job: Callable[[], str]) -> Tuple[Optional[str], Optional[str]]:
+        try:
+            return (job(), None)
+        except (Ps3IsoError, OSError) as exc:
+            return (None, str(exc))
+
+    if worker_count <= 1:
+        return [run(job) for job in jobs]
+    with ThreadPoolExecutor(max_workers=worker_count) as pool:
+        futures = [pool.submit(run, job) for job in jobs]
+        return [future.result() for future in futures]
 
 
 def _resolve_aux_path(value: str) -> Path:
@@ -1255,7 +1295,7 @@ def verify_manifest(
     quick: bool = False,
     strict: bool = False,
     workers: Optional[int] = None,
-) -> ManifestCheck:
+) -> VerificationCheck:
     """Check an extracted folder against a manifest written by ``--manifest``."""
 
     output_path = Path(output).expanduser()
@@ -1278,12 +1318,9 @@ def verify_manifest(
         raise ExtractionError(
             "manifest %s does not contain an entries list" % manifest_file
         )
-    if not output_path.exists():
-        raise ExtractionError("output directory does not exist: %s" % output_path)
-    if not output_path.is_dir():
-        raise ExtractionError("output is not a directory: %s" % output_path)
+    _check_output_directory(output_path)
 
-    check = ManifestCheck(ok=True, manifest=manifest_file)
+    check = VerificationCheck(ok=True, manifest=manifest_file)
     expected: set = set()
     hash_targets: List[Path] = []
     hash_checks: List[Tuple[str, int, str]] = []
@@ -1364,34 +1401,15 @@ def verify_manifest(
                     inode_jobs[key] = job_index
             hash_checks.append((relative, job_index, expected_hash.lower()))
 
-    hash_results: List[object] = []
-    if hash_targets:
-        worker_count = (
-            min(4, max(1, os.cpu_count() or 1))
-            if workers is None
-            else max(1, workers)
-        )
-        worker_count = min(worker_count, len(hash_targets))
-        if worker_count <= 1:
-            for target in hash_targets:
-                try:
-                    hash_results.append(_hash_file(target))
-                except OSError as exc:
-                    hash_results.append(exc)
-        else:
-            with ThreadPoolExecutor(max_workers=worker_count) as pool:
-                futures = [pool.submit(_hash_file, target) for target in hash_targets]
-                for future in futures:
-                    try:
-                        hash_results.append(future.result())
-                    except OSError as exc:
-                        hash_results.append(exc)
-
+    hash_results = _run_hash_jobs(
+        [lambda target=target: _hash_file(target) for target in hash_targets],
+        workers,
+    )
     for relative, job_index, expected_hash in hash_checks:
-        result = hash_results[job_index]
-        if isinstance(result, OSError):
-            check.errors.append("cannot read %s: %s" % (relative, result))
-        elif str(result).lower() != expected_hash:
+        digest, error = hash_results[job_index]
+        if error is not None:
+            check.errors.append("cannot read %s: %s" % (relative, error))
+        elif digest is None or digest.lower() != expected_hash:
             check.errors.append("checksum mismatch: %s" % relative)
 
     actual = _actual_paths(output_path, check.errors)
@@ -1401,6 +1419,166 @@ def verify_manifest(
 
     check.ok = not check.errors
     return check
+
+
+def verify_image(
+    output: str | Path,
+    image_path: str | Path,
+    *,
+    filesystem: str = "auto",
+    quick: bool = False,
+    strict: bool = False,
+    workers: Optional[int] = None,
+) -> VerificationCheck:
+    """Verify an extracted folder directly against a PS3 image.
+
+    No manifest is required: directory and file layout, sizes, symlinks and,
+    unless *quick* is set, SHA-256 hashes are compared with the source image.
+    """
+
+    from .filesystem import open_filesystem
+
+    output_path = Path(output).expanduser()
+    _check_output_directory(output_path)
+    resolved_image = resolve_image_path(str(image_path))
+    fs = open_filesystem(resolved_image, filesystem=filesystem)
+    try:
+        plan = build_plan(
+            fs,
+            Options(progress=False, jobs=1, symlinks=True),
+        )
+        check = VerificationCheck(
+            ok=True,
+            image=Path(resolved_image),
+            warnings=list(plan.warnings),
+        )
+        expected: set = set()
+        image_jobs: List[Callable[[], str]] = []
+        image_jobs_by_path: Dict[str, int] = {}
+        disk_jobs: List[Callable[[], str]] = []
+        disk_jobs_by_inode: Dict[Tuple[int, int], int] = {}
+        hash_checks: List[Tuple[str, int, int]] = []
+
+        for relative, _mtime in plan.directories:
+            if not relative:
+                continue
+            expected.add(relative)
+            check.checked += 1
+            check.dirs += 1
+            target = output_path.joinpath(*relative.split("/"))
+            if not target.is_dir() or target.is_symlink():
+                check.errors.append("missing directory: %s" % relative)
+
+        for entry in plan.entries:
+            relative = entry.path
+            expected.add(relative)
+            target = output_path.joinpath(*relative.split("/"))
+
+            if entry.kind == "symlink":
+                if not os.path.lexists(target):
+                    # Normal extraction skips symlinks unless --symlinks is
+                    # given, so an absent symlink is not considered damage.
+                    continue
+                check.checked += 1
+                check.symlinks += 1
+                if not target.is_symlink():
+                    check.errors.append("not a symlink: %s" % relative)
+                    continue
+                try:
+                    actual_target = os.readlink(target)
+                except OSError as exc:
+                    check.errors.append(
+                        "cannot read symlink %s: %s" % (relative, exc)
+                    )
+                    continue
+                if actual_target != entry.link_target:
+                    check.errors.append(
+                        "symlink target mismatch: %s (expected %r, found %r)"
+                        % (relative, entry.link_target, actual_target)
+                    )
+                continue
+
+            if entry.kind != "file":
+                continue
+            check.checked += 1
+            check.files += 1
+            try:
+                info = os.lstat(target)
+            except OSError:
+                check.errors.append("missing file: %s" % relative)
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                check.errors.append("not a regular file: %s" % relative)
+                continue
+            expected_size = max(0, entry.node.size)
+            if info.st_size != expected_size:
+                check.errors.append(
+                    "size mismatch: %s (expected %d, found %d)"
+                    % (relative, expected_size, info.st_size)
+                )
+                continue
+            if quick:
+                continue
+
+            source_key = (
+                entry.link_to if entry.link_to is not None else relative
+            )
+            image_job = image_jobs_by_path.get(source_key)
+            if image_job is None:
+                image_job = len(image_jobs)
+                image_jobs.append(
+                    lambda node=entry.node: _hash_image_data(fs, node)
+                )
+                image_jobs_by_path[source_key] = image_job
+            image_jobs_by_path[relative] = image_job
+
+            inode_key = (
+                (info.st_dev, info.st_ino) if info.st_ino else None
+            )
+            disk_job = (
+                disk_jobs_by_inode.get(inode_key)
+                if inode_key is not None
+                else None
+            )
+            if disk_job is None:
+                disk_job = len(disk_jobs)
+                disk_jobs.append(lambda path=target: _hash_file(path))
+                if inode_key is not None:
+                    disk_jobs_by_inode[inode_key] = disk_job
+            hash_checks.append((relative, image_job, disk_job))
+
+        hash_results = _run_hash_jobs(image_jobs + disk_jobs, workers)
+        disk_offset = len(image_jobs)
+        for relative, image_job, disk_job in hash_checks:
+            image_digest, image_error = hash_results[image_job]
+            disk_digest, disk_error = hash_results[disk_offset + disk_job]
+            if image_error is not None:
+                check.errors.append(
+                    "cannot read image data for %s: %s"
+                    % (relative, image_error)
+                )
+            elif disk_error is not None:
+                check.errors.append(
+                    "cannot read %s: %s" % (relative, disk_error)
+                )
+            elif (
+                image_digest is None
+                or disk_digest is None
+                or image_digest.lower() != disk_digest.lower()
+            ):
+                check.errors.append("checksum mismatch: %s" % relative)
+
+        actual = _actual_paths(output_path, check.errors)
+        check.extra = len(actual - expected)
+        if strict and check.extra:
+            check.errors.append(
+                "%d file(s)/folder(s) in the output are not present in the image"
+                % check.extra
+            )
+        check.ok = not check.errors
+        return check
+    finally:
+        fs.close()
 
 
 # ---------------------------------------------------------------------------

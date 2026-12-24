@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from ps3iso.errors import CorruptImageError
-from ps3iso.extract import Options, extract
+from ps3iso.extract import Options, extract, verify_image
 from ps3iso.filesystem import open_filesystem
 from ps3iso.image import ImageReader
 from ps3iso.udf import UdfVolume
@@ -191,6 +191,45 @@ class UdfTests(unittest.TestCase):
         self.assertTrue((allowed / "dir/safe").is_symlink())
         self.assertEqual((allowed / "dir/safe").read_text(), "payload")
         self.assertFalse(os.path.lexists(allowed / "dir/unsafe"))
+
+    def test_verify_image_with_symlinks(self):
+        tree = directory(
+            "",
+            directory(
+                "dir",
+                file("file.bin", b"payload"),
+                symlink("safe", "../dir/file.bin"),
+                symlink("unsafe", "/etc/passwd"),
+            ),
+        )
+        path = self.tmp / "verify-symlinks.iso"
+        path.write_bytes(UdfImageBuilder(tree).build())
+
+        allowed = self.tmp / "verify-symlink-allowed"
+        extract(
+            str(path),
+            str(allowed),
+            options=Options(progress=False, symlinks=True),
+        )
+        check = verify_image(allowed, path)
+        self.assertTrue(check.ok, check.errors)
+        self.assertEqual(check.symlinks, 1)
+
+        # The default extraction skips symlinks; the folder is still valid.
+        skipped = self.tmp / "verify-symlink-skipped"
+        extract(str(path), str(skipped), options=Options(progress=False))
+        check = verify_image(skipped, path)
+        self.assertTrue(check.ok, check.errors)
+        self.assertEqual(check.symlinks, 0)
+
+        (allowed / "dir/safe").unlink()
+        os.symlink("wrong-target", allowed / "dir/safe")
+        broken = verify_image(allowed, path)
+        self.assertFalse(broken.ok)
+        self.assertTrue(
+            any("symlink target mismatch" in error for error in broken.errors),
+            broken.errors,
+        )
 
 
 if __name__ == "__main__":

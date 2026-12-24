@@ -110,9 +110,27 @@ ps3iso GAME.iso -o GAME --exclude 'PS3_GAME/USRDIR/movies/**' --exclude 'PS3_UPD
 ps3iso GAME.iso -o GAME --include '*.sfo' --include '*.bin'
 ```
 
-Create a SHA-256 manifest during extraction, then verify the folder at any
-time (useful for long-term backups, copying to another disk or checking for
-bit rot):
+Verify an extracted folder directly against the source image, with no manifest
+needed:
+
+```sh
+# Full verification: layout, sizes, symlinks and SHA-256 hashes
+ps3iso verify GAME --image GAME.iso
+
+# Omit the folder to check the default GAME folder next to GAME.iso
+ps3iso verify --image GAME.iso
+
+# Quick check (types and sizes only) or strict (no extra files)
+ps3iso verify GAME --image GAME.iso --quick
+ps3iso verify GAME --image GAME.iso --strict
+
+# Control parallel hashing
+ps3iso verify GAME --image GAME.iso --jobs 4
+```
+
+Alternatively, create a SHA-256 manifest during extraction and verify against
+it later (useful for filtered extractions, long-term backups and checking for
+bit rot after copying):
 
 ```sh
 ps3iso GAME.iso -o GAME --manifest GAME.manifest.json
@@ -120,21 +138,37 @@ ps3iso GAME.iso -o GAME --manifest GAME.manifest.json
 # Full verification, including SHA-256 hashes
 ps3iso verify GAME --manifest GAME.manifest.json
 
-# Quick check (types and sizes only) or strict (no unlisted files)
-ps3iso verify GAME --manifest GAME.manifest.json --quick
-ps3iso verify GAME --manifest GAME.manifest.json --strict
+# The output path is read from the manifest when omitted
+ps3iso verify --manifest GAME.manifest.json --strict
 ```
 
-The output path is read from the manifest when omitted. During extraction,
-`--verify` hashes the finished file on disk and compares it with the image data,
-`--continue` resumes an interrupted extraction (combine it with `--verify` to
-re-check existing files), and transient I/O errors are retried automatically
-(`--retries`, default 2). Verification hashes unique files in parallel and
-hashes hard links only once. Use `--skip-errors` to keep
+Image verification checks directories, files, missing or extra entries and
+symlinks that are present (normal extraction skips symlinks). It hashes unique
+files in parallel, hashes hard links only once and reports corrupt image data
+instead of treating it as a mismatch. Use `--manifest` when the extraction was
+filtered with `--include`/`--exclude`.
+
+During extraction, `--verify` hashes the finished file on disk and compares it
+with the image data, `--continue` resumes an interrupted extraction (combine it
+with `--verify` to re-check existing files), and transient I/O errors are
+retried automatically (`--retries`, default 2). Verification hashes unique
+files in parallel and hashes hard links only once. Use `--skip-errors` to keep
 going when individual files fail and `--verbose` to print every processed file.
 The progress bar shows the percentage, bytes, current speed, ETA, file count
 and the current file name; it is drawn only on interactive terminals unless
 `--verbose` is used.
+
+Verification options:
+
+| Option | Meaning |
+| --- | --- |
+| `--manifest FILE` | Verify against a manifest JSON written by `extract --manifest`. |
+| `-i, --image IMAGE` | Verify directly against the source ISO, split image or image folder. |
+| `--quick` | Check entry types and sizes without hashing file contents. |
+| `--strict` | Fail when the extracted folder contains entries not present in the source. |
+| `-j, --jobs N` | Number of files to hash in parallel (default: up to 4). |
+| `--filesystem auto\|udf\|iso9660` | Filesystem reader for images that contain more than one. |
+| `--json` | Print the verification result as JSON. |
 
 ### Interactive shell
 
