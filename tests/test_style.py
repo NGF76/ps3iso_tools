@@ -10,7 +10,12 @@ import unittest
 from unittest import mock
 
 from ps3iso.extract import Progress
-from ps3iso.style import Theme, brand_header, style_help_text
+from ps3iso.style import (
+    Theme,
+    brand_header,
+    format_key_values,
+    style_help_text,
+)
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -110,6 +115,45 @@ class StyleTests(unittest.TestCase):
         self.assertIn("\x1b[", lines[6])  # standalone option line
         self.assertIn("\x1b[", lines[8])  # option with inline description
         self.assertNotIn("\x1b[36m", lines[11])  # examples stay plain
+
+    def test_key_value_rows_share_aligned_label_column(self):
+        theme = Theme(color=True, unicode=True, tty=True)
+        lines = format_key_values(
+            theme, [("Filesystem", "UDF"), ("Output", "/games/Blur")]
+        )
+        rendered = [_ANSI_RE.sub("", line) for line in lines]
+        self.assertEqual(
+            rendered,
+            [
+                "  Filesystem:  UDF",
+                "  Output:      /games/Blur",
+            ],
+        )
+        self.assertTrue(all("\x1b[" in line for line in lines))
+
+        plain = format_key_values(
+            Theme(color=False, unicode=False),
+            [("Mode", "full (SHA-256)"), ("Checked", "3 entries")],
+        )
+        self.assertEqual(
+            plain,
+            [
+                "  Mode:        full (SHA-256)",
+                "  Checked:     3 entries",
+            ],
+        )
+
+    def test_key_value_rows_hang_multiline_values(self):
+        lines = format_key_values(
+            Theme(color=False, unicode=False), [("Note", "first\nsecond")]
+        )
+        self.assertEqual(
+            lines,
+            [
+                "  Note:        first",
+                "               second",
+            ],
+        )
 
     def test_progress_bar_is_colored_and_stays_within_width(self):
         stream = FakeStream(True, "utf-8")

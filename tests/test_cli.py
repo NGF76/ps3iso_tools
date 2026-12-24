@@ -75,6 +75,81 @@ class CliTests(unittest.TestCase):
         self.assertIn("Would extract", out)
         self.assertFalse(output.exists())
 
+    def test_rich_info_and_tree_layout(self):
+        code, out, err = self.run_cli("--color", "always", "info", str(self.iso))
+        self.assertEqual(code, 0, err)
+        self.assertIn("\x1b[", out)
+        rendered = re.sub(r"\x1b\[[0-9;]*m", "", out)
+        lines = rendered.splitlines()
+        self.assertIn("Test Game", lines[0])
+        self.assertIn("BCUS00001", lines[0])
+        self.assertTrue(set(lines[1].strip()) <= {"─", "-"})
+        self.assertIn("  Filesystem:  ISO9660 (Joliet)", rendered)
+        self.assertIn("  Image size:  ", rendered)
+
+        code, out, err = self.run_cli(
+            "--color", "always", "list", str(self.iso), "--tree"
+        )
+        self.assertEqual(code, 0, err)
+        rendered = re.sub(r"\x1b\[[0-9;]*m", "", out)
+        self.assertIn("PS3_GAME/", rendered)
+        self.assertTrue(" · " in rendered or " - " in rendered)
+        self.assertNotIn("  ·  ", rendered)
+        self.assertNotIn("  -  ", rendered)
+        self.assertIn("directories", rendered)
+
+        code, out, err = self.run_cli(
+            "--color", "always", "list", str(self.iso), "--flat"
+        )
+        self.assertEqual(code, 0, err)
+        rendered = re.sub(r"\x1b\[[0-9;]*m", "", out)
+        self.assertIn("KiB", rendered)
+
+    def test_rich_verify_uses_structured_success_and_failure(self):
+        output = self.tmp / "rich-verify"
+        manifest = self.tmp / "rich-verify.json"
+        code, _out, err = self.run_cli(
+            "extract",
+            str(self.iso),
+            "-o",
+            str(output),
+            "--manifest",
+            str(manifest),
+            "--no-progress",
+        )
+        self.assertEqual(code, 0, err)
+
+        code, out, err = self.run_cli(
+            "--color", "always", "verify", str(output), "--manifest", str(manifest)
+        )
+        self.assertEqual(code, 0, err)
+        rendered = re.sub(r"\x1b\[[0-9;]*m", "", out)
+        self.assertIn("Verification passed", rendered)
+        self.assertIn("Mode:", rendered)
+        self.assertIn("full (SHA-256)", rendered)
+        self.assertIn("Checked:", rendered)
+
+        target = output / "PS3_GAME/PARAM.SFO"
+        target.write_bytes(b"broken")
+        code, _out, err = self.run_cli(
+            "--color", "always", "verify", str(output), "--manifest", str(manifest)
+        )
+        self.assertEqual(code, 1)
+        rendered = re.sub(r"\x1b\[[0-9;]*m", "", err)
+        self.assertIn("Verification failed", rendered)
+        self.assertIn("Checked:", rendered)
+        self.assertIn("Problems:", rendered)
+        self.assertIn("size mismatch", rendered)
+
+    def test_rich_error_uses_error_icon_layout(self):
+        code, _out, err = self.run_cli(
+            "--color", "always", "info", str(self.tmp / "missing.iso")
+        )
+        self.assertEqual(code, 3)
+        self.assertNotIn("ps3iso: error:", err)
+        self.assertIn("error:", err)
+        self.assertIn("image not found", err)
+
     def test_json_output_never_contains_color_codes(self):
         output = self.tmp / "json-colored"
         code, out, err = self.run_cli(

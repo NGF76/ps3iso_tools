@@ -21,7 +21,13 @@ from .extract import (
 )
 from .filesystem import open_filesystem
 from .image import resolve_image_path
-from .style import Theme, brand_header, resolve_color_mode, style_help_text
+from .style import (
+    Theme,
+    brand_header,
+    format_key_values,
+    resolve_color_mode,
+    style_help_text,
+)
 from .util import human_duration, human_size
 
 _COMMANDS = {"extract", "list", "info", "verify", "version", "shell"}
@@ -502,12 +508,12 @@ def _print_failures(failures: list[str], theme: Theme) -> None:
         )
 
 
-def _print_rows(rows: List[Tuple[str, str]], theme: Theme) -> None:
-    if not rows:
-        return
-    width = max(len(label) for label, _value in rows) + 1
-    for label, value in rows:
-        print("  %s %s" % (theme.label((label + ":").ljust(width)), value))
+def _print_rows(
+    rows: List[Tuple[str, str]], theme: Theme, *, stream=None
+) -> None:
+    target = stream if stream is not None else sys.stdout
+    for line in format_key_values(theme, rows):
+        print(line, file=target)
 
 
 def _info_rows(info: dict) -> List[Tuple[str, str]]:
@@ -560,13 +566,19 @@ def _format_info(info: dict, theme: Optional[Theme] = None) -> str:
         if title_id:
             header_parts.append(theme.yellow(title_id))
         separator = " %s " % theme.dim(theme.icon("bullet"))
-        lines.append("  " + separator.join(header_parts))
-        lines.append("  " + theme.rule(46))
+        header = separator.join(header_parts)
+        lines.append("  " + header)
+        lines.append(
+            "  " + theme.rule(min(64, max(46, theme.visible_len(header))))
+        )
+    rows: List[Tuple[str, str]] = []
     for label, value in _info_rows(info):
         if label == "Filesystem":
             value = theme.info(value)
-        width = len("Filesystem:") + 1
-        lines.append("  %s %s" % (theme.label((label + ":").ljust(width)), value))
+        elif label in ("Image size", "Data size"):
+            value = theme.bold(value)
+        rows.append((label, value))
+    lines.extend(format_key_values(theme, rows))
     return "\n".join(lines)
 
 
@@ -619,7 +631,7 @@ def _extract_summary(result, args, theme: Theme) -> None:
         if result.manifest:
             rows.append(("Manifest", str(result.manifest)))
         if result.verified:
-            rows.append(("Verified", theme.success("manifest checked")))
+            rows.append(("Verified", theme.success("manifest matches")))
     _print_rows(rows, theme)
 
 
@@ -818,7 +830,8 @@ def _print_tree(entries: list, theme: Theme) -> None:
     if total:
         parts.append(human_size(total))
     print()
-    print("  " + theme.dim("  %s  " % theme.icon("bullet")).join(parts))
+    separator = " %s " % theme.dim(theme.icon("bullet"))
+    print("  " + separator.join(parts))
 
 
 def _command_list(args: argparse.Namespace) -> int:
@@ -866,10 +879,15 @@ def _command_list(args: argparse.Namespace) -> int:
                     else:
                         print("%s -> %s" % (path, target))
                 else:
-                    if out_theme.color:
+                    if out_theme.rich:
                         print(
                             "%s  %s"
-                            % (out_theme.dim("%12d" % entry["size"]), path)
+                            % (
+                                out_theme.dim(
+                                    "%10s" % human_size(entry["size"])
+                                ),
+                                path,
+                            )
                         )
                     else:
                         print("%12d  %s" % (entry["size"], path))
@@ -948,6 +966,12 @@ def _command_verify(args: argparse.Namespace) -> int:
             )
             print("  " + out_theme.rule(46))
             rows = [
+                (
+                    "Mode",
+                    "quick (types and sizes)"
+                    if args.quick
+                    else "full (SHA-256)",
+                ),
                 ("Checked", "%d entries" % check.checked),
                 (
                     "Contents",
@@ -975,14 +999,18 @@ def _command_verify(args: argparse.Namespace) -> int:
             ),
             file=sys.stderr,
         )
-        print(
-            "  %s"
-            % err_theme.dim(
-                "%d problem(s) in %d checked entries"
-                % (len(check.errors), check.checked)
-            ),
-            file=sys.stderr,
+        print("  " + err_theme.rule(46), file=sys.stderr)
+        _print_rows(
+            [
+                ("Checked", "%d entries" % check.checked),
+                ("Problems", err_theme.error(str(len(check.errors)))),
+                ("Output", str(Path(output).expanduser())),
+                ("Manifest", str(manifest)),
+            ],
+            err_theme,
+            stream=sys.stderr,
         )
+        print("", file=sys.stderr)
         for message in check.errors[:50]:
             print(
                 "  %s %s"
@@ -992,7 +1020,8 @@ def _command_verify(args: argparse.Namespace) -> int:
         remaining = len(check.errors) - 50
         if remaining > 0:
             print(
-                "  %s ... and %d more" % (err_theme.dim("..."), remaining),
+                "  %s ... and %d more"
+                % (err_theme.dim(err_theme.icon("ellipsis")), remaining),
                 file=sys.stderr,
             )
         return 1
@@ -1037,6 +1066,22 @@ def _command_version(args: argparse.Namespace) -> int:
     else:
         print("ps3iso %s (developed by %s)" % (__version__, __author__))
     return 0
+
+
+def _print_error(message, theme: Theme) -> None:
+    if theme.rich:
+        print(
+            "  %s %s %s"
+            % (
+                theme.error(theme.icon("fail")),
+                theme.error("error:"),
+                message,
+            ),
+            file=sys.stderr,
+        )
+        return
+    prefix = "ps3iso: %s" % (theme.error("error:") if theme.color else "error:")
+    print("%s %s" % (prefix, message), file=sys.stderr)
 
 
 def _command_shell(args: argparse.Namespace) -> int:
@@ -1088,14 +1133,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.error("unknown command %r" % args.command)
         return 2
     except Ps3IsoError as exc:
-        err_theme = _theme_for(args, sys.stderr)
-        prefix = "ps3iso: %s" % (
-            err_theme.error("error:") if err_theme.color else "error:"
-        )
-        print("%s %s" % (prefix, exc), file=sys.stderr)
+        _print_error(exc, _theme_for(args, sys.stderr))
         return getattr(exc, "exit_code", 1)
     except KeyboardInterrupt:
-        print("ps3iso: interrupted", file=sys.stderr)
+        err_theme = _theme_for(args, sys.stderr)
+        if err_theme.rich:
+            print(
+                "  %s %s"
+                % (err_theme.warning(err_theme.icon("warn")), "interrupted"),
+                file=sys.stderr,
+            )
+        else:
+            print("ps3iso: interrupted", file=sys.stderr)
         return 130
     except BrokenPipeError:
         try:
@@ -1104,11 +1153,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             pass
         return 0
     except OSError as exc:
-        err_theme = _theme_for(args, sys.stderr)
-        prefix = "ps3iso: %s" % (
-            err_theme.error("error:") if err_theme.color else "error:"
-        )
-        print("%s %s" % (prefix, exc), file=sys.stderr)
+        _print_error(exc, _theme_for(args, sys.stderr))
         return 1
     except Exception as exc:  # pragma: no cover - last-resort diagnostics
         if os.environ.get("PS3ISO_DEBUG"):

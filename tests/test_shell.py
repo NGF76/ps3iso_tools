@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -159,6 +160,30 @@ class ShellTests(unittest.TestCase):
         code = self.shell.execute("definitely-not-a-command")
         self.assertEqual(code, 2)
         self.assertIn("unknown command", self.err.getvalue())
+
+    def test_rich_banner_and_prompt(self):
+        out = io.StringIO()
+        shell = Shell(
+            commands_path=self.commands,
+            history_path=self.history,
+            interactive=True,
+            no_history=True,
+            out=out,
+            err=io.StringIO(),
+            color_mode="always",
+        )
+        shell._print_banner()
+        self.assertIn("\x1b[", out.getvalue())
+        rendered = re.sub(r"\x1b\[[0-9;]*m", "", out.getvalue())
+        for hint in ("Tab", "Ctrl+R", "help", "saved", "exit"):
+            self.assertIn(hint, rendered)
+
+        prompt = shell._prompt()
+        self.assertIn("\x1b[", prompt)
+        visible = re.sub(r"\x1b\[[0-9;]*m", "", prompt)
+        visible = visible.replace("\001", "").replace("\002", "")
+        self.assertTrue(visible.startswith("ps3iso ["))
+        self.assertTrue(visible.endswith("]> "))
 
     def test_saved_command_recursion_is_stopped(self):
         self.assertEqual(self.shell.execute("save loop loop"), 0)

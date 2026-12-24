@@ -1013,21 +1013,24 @@ class Progress:
             )
         else:
             amount = human_size(self.bytes)
-        eta = ""
-        if rate > 0 and self.total_bytes > self.bytes:
-            eta = "  ETA %s" % human_duration(
-                (self.total_bytes - self.bytes) / rate
-            )
-        line = "%s%3d%%  %s  %s  %s/s%s  %d/%d" % (
-            theme.accent(theme.icon("focus")) + " ",
-            percent,
+        parts = [
+            theme.accent(theme.icon("focus")),
+            theme.accent("%3d%%" % percent),
             bar,
             amount,
-            human_size(rate),
-            eta,
-            self.files,
-            self.total_files,
+            theme.info("%s/s" % human_size(rate)),
+        ]
+        if rate > 0 and self.total_bytes > self.bytes:
+            parts.append(
+                theme.dim(
+                    "ETA %s"
+                    % human_duration((self.total_bytes - self.bytes) / rate)
+                )
+            )
+        parts.append(
+            theme.dim("%d/%d" % (self.files, self.total_files))
         )
+        line = "  ".join(parts)
         if path:
             single = path.replace("\n", " ").replace("\r", " ")
             remaining = width - 1 - theme.visible_len(line) - 2

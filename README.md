@@ -78,9 +78,11 @@ ps3iso GAME.iso -o GAME_NAME --json
 
 ### Display and colors
 
-On an interactive terminal, ps3iso uses a clean, colorized layout with aligned
-summaries, a Unicode progress bar and a styled shell banner and prompt. The
-palette and symbols adapt automatically:
+On an interactive terminal, ps3iso uses a clean, colorized layout with a
+shared aligned key/value grid for every summary, clear title and status
+headers, human-readable sizes in tree and flat listings, matching success and
+failure panels for verification, a Unicode progress bar and a styled shell
+banner and prompt. The palette and symbols adapt automatically:
 
 * Colors are disabled when output is piped, when `NO_COLOR` is set, or when
   `TERM=dumb`. `--color always` and `--color never` override the automatic
@@ -145,9 +147,11 @@ $ ps3iso
   ──────────────────────────────────────────────────────
   Interactive PS3 ISO shell
 
-  Tab       complete commands, options and paths
-  Ctrl+R    search command history
-  help      list commands · exit to quit
+  Tab       Complete commands, options and paths
+  Ctrl+R    Search command history
+  help      Show commands
+  saved     List saved commands
+  exit      Leave the shell
 
 ps3iso [~]> save blur /games/Blur
 Saved blur: /games/Blur

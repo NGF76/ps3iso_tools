@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import re
 import sys
-from typing import Optional, TextIO
+from typing import List, Optional, Sequence, TextIO, Tuple
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _OPTION_LINE_RE = re.compile(r"^(\s+)(\S.*?)(\s{2,})(\S.*)$")
@@ -206,6 +206,36 @@ def brand_header(
     return "\n".join(lines)
 
 
+def format_key_values(
+    theme: Theme,
+    rows: Sequence[Tuple[str, str]],
+    *,
+    indent: str = "  ",
+    min_label_width: int = 12,
+) -> List[str]:
+    """Render aligned ``Label: value`` lines with hanging indentation.
+
+    The label column is shared by every summary (info, extract, verify) so the
+    layout stays predictable.  Multi-line values are indented under the value
+    column rather than under the label.
+    """
+
+    if not rows:
+        return []
+    width = max(
+        min_label_width, max(len(str(label)) + 1 for label, _value in rows)
+    )
+    value_indent = indent + " " * (width + 1)
+    lines: List[str] = []
+    for label, value in rows:
+        shown = (str(label) + ":").ljust(width)
+        value_lines = str(value).splitlines() or [""]
+        lines.append(indent + theme.label(shown) + " " + value_lines[0])
+        for extra in value_lines[1:]:
+            lines.append(value_indent + extra)
+    return lines
+
+
 def style_help_text(text: str, theme: Optional[Theme]) -> str:
     """Add color to already-formatted argparse/shell help text."""
 
@@ -237,16 +267,22 @@ def style_help_text(text: str, theme: Optional[Theme]) -> str:
             if match:
                 indent, invocation, gap, description = match.groups()
                 if invocation.startswith("-"):
-                    line = indent + theme.accent(invocation) + gap + description
+                    line = indent + theme.info(invocation) + gap + description
                 elif section and section != "examples":
-                    line = indent + theme.accent(invocation) + gap + description
+                    line = indent + theme.info(invocation) + gap + description
             else:
                 standalone = _STANDALONE_OPTION_RE.match(line)
                 if standalone:
                     indent, invocation = standalone.groups()
-                    line = indent + theme.accent(invocation)
+                    line = indent + theme.info(invocation)
         lines.append(line)
     return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
 
 
-__all__ = ["Theme", "brand_header", "resolve_color_mode", "style_help_text"]
+__all__ = [
+    "Theme",
+    "brand_header",
+    "format_key_values",
+    "resolve_color_mode",
+    "style_help_text",
+]

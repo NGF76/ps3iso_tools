@@ -628,7 +628,6 @@ class Shell:
     def _print_banner(self) -> None:
         theme = self.theme
         if theme.rich:
-            bullet = theme.dim(theme.icon("bullet"))
             self._print(
                 brand_header(
                     theme,
@@ -639,26 +638,14 @@ class Shell:
                 )
             )
             self._print("")
-            self._print(
-                "  %s  %s"
-                % (
-                    theme.label("Tab".ljust(8)),
-                    "complete commands, options and paths",
-                )
-            )
-            self._print(
-                "  %s  %s"
-                % (theme.label("Ctrl+R".ljust(8)), "search command history")
-            )
-            self._print(
-                "  %s  %s %s %s"
-                % (
-                    theme.label("help".ljust(8)),
-                    "list commands",
-                    bullet,
-                    "exit to quit",
-                )
-            )
+            for key, description in (
+                ("Tab", "Complete commands, options and paths"),
+                ("Ctrl+R", "Search command history"),
+                ("help", "Show commands"),
+                ("saved", "List saved commands"),
+                ("exit", "Leave the shell"),
+            ):
+                self._print("  %s  %s" % (theme.accent(key.ljust(8)), description))
             self._print("")
             return
         self._print("ps3iso %s (developed by %s)" % (__version__, __author__))
@@ -688,9 +675,11 @@ class Shell:
                 return "\001" + text + "\002"
             return text
 
-        return "%s [%s]> " % (
+        return "%s %s%s%s " % (
             wrap(self.theme.accent("ps3iso")),
+            wrap(self.theme.dim("[")),
             wrap(self.theme.info(label)),
+            wrap(self.theme.dim("]") + self.theme.accent(">")),
         )
 
     # ------------------------------------------------------------------
@@ -842,40 +831,52 @@ class Shell:
     def _help(self) -> None:
         text = (
             "Commands:\n"
-            "  <path>                     Extract an ISO file or game folder\n"
-            "  extract <path> [options]   Extract (same options as the CLI)\n"
-            "  info <path>                Show image details\n"
-            "  list <path>                List image contents\n"
-            "  verify <dir> --manifest F  Check an extracted folder\n"
+            "  <path>                       Extract an ISO file or game folder\n"
+            "  extract <path> [options]     Extract (same options as the CLI)\n"
+            "  info <path>                  Show image details\n"
+            "  list <path> [--tree]         List image contents\n"
+            "  verify <dir> --manifest F    Check an extracted folder\n"
             "\n"
             "Navigation:\n"
             "  cd [dir]   pwd   ls [dir]   clear\n"
             "\n"
             "Saved commands:\n"
-            "  save <name> <command>      Save a command, e.g.\n"
-            "                               save blur extract ~/Desktop/Blur\n"
-            "  saved                      List saved commands\n"
-            "  run <name> [args ...]      Run a saved command\n"
-            "  forget <name>              Delete a saved command\n"
+            "  save <name> <command>        Save a command, e.g.\n"
+            "                                 save blur extract ~/Desktop/Blur\n"
+            "  saved                        List saved commands\n"
+            "  run <name> [args ...]        Run a saved command\n"
+            "  forget <name>                Delete a saved command\n"
             "\n"
             "History:\n"
-            "  history [N]                Show recent commands\n"
-            "  history export <file>      Write history to a file\n"
-            "  history clear              Delete history\n"
+            "  history [N]                  Show recent commands\n"
+            "  history export <file>        Write history to a file\n"
+            "  history clear                Delete history\n"
             "\n"
-            "  help / exit                Show this help / leave the shell\n"
+            "Session:\n"
+            "  help / ? / exit / quit       Show this help or leave the shell\n"
             "\n"
             "Tab completes commands, saved names, options and file paths.\n"
             "Ctrl+R searches history. Typing a saved command name also runs it.\n"
-            "History is kept at:\n"
-            "  %s\n"
-            "Saved commands are kept at:\n"
-            "  %s"
+            "\n"
+            "Files:\n"
+            "  history                      %s\n"
+            "  saved commands               %s"
             % (self.history_path, self.commands_path)
         )
         self._print(style_help_text(text, self.theme))
 
     def _error(self, message: str) -> None:
+        if self.err_theme.rich:
+            self._print(
+                "  %s %s %s"
+                % (
+                    self.err_theme.error(self.err_theme.icon("fail")),
+                    self.err_theme.error("error:"),
+                    message,
+                ),
+                file=self.err,
+            )
+            return
         prefix = "ps3iso: %s" % (
             self.err_theme.error("error:")
             if self.err_theme.color
