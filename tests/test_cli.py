@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -37,6 +38,59 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn(__version__, out)
         self.assertIn("NGF76", out)
+        self.assertNotIn("\x1b[", out)
+
+    def test_help_has_branding_commands_and_examples(self):
+        code, out, err = self.run_cli("--help")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Developed by NGF76", out)
+        self.assertIn("usage: ps3iso", out)
+        self.assertIn("commands:", out)
+        self.assertIn("examples:", out)
+        self.assertIn("extract", out)
+        self.assertNotIn("\x1b[", out)
+
+    def test_help_color_always_keeps_readable_text(self):
+        code, out, err = self.run_cli("--color", "always", "extract", "--help")
+        self.assertEqual(code, 0, err)
+        self.assertIn("\x1b[", out)
+        rendered = re.sub(r"\x1b\[[0-9;]*m", "", out)
+        self.assertIn("usage: ps3iso extract", rendered)
+        self.assertIn("--filesystem", rendered)
+        self.assertIn("examples:", rendered)
+
+    def test_global_color_option_before_shortcut(self):
+        output = self.tmp / "colored-shortcut"
+        code, out, err = self.run_cli(
+            "--color",
+            "always",
+            str(self.iso),
+            "-o",
+            str(output),
+            "--dry-run",
+            "--no-progress",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("\x1b[", out)
+        self.assertIn("Would extract", out)
+        self.assertFalse(output.exists())
+
+    def test_json_output_never_contains_color_codes(self):
+        output = self.tmp / "json-colored"
+        code, out, err = self.run_cli(
+            "extract",
+            str(self.iso),
+            "-o",
+            str(output),
+            "--json",
+            "--color",
+            "always",
+            "--no-progress",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("\x1b[", out)
+        payload = json.loads(out)
+        self.assertEqual(payload["title"], "Test Game")
 
     def test_info_json(self):
         code, out, _err = self.run_cli("info", str(self.iso), "--json")

@@ -76,6 +76,21 @@ ps3iso list GAME.iso --json
 ps3iso GAME.iso -o GAME_NAME --json
 ```
 
+### Display and colors
+
+On an interactive terminal, ps3iso uses a clean, colorized layout with aligned
+summaries, a Unicode progress bar and a styled shell banner and prompt. The
+palette and symbols adapt automatically:
+
+* Colors are disabled when output is piped, when `NO_COLOR` is set, or when
+  `TERM=dumb`. `--color always` and `--color never` override the automatic
+  choice.
+* Symbols fall back to plain ASCII on terminals that are not UTF-8.
+* `--json` output never contains styling and stays stable for scripts.
+* `--color` works on every command and can be placed before or after the
+  command name, for example `ps3iso --color never info game.iso` or
+  `ps3iso info game.iso --color always`.
+
 ### Powerful extraction
 
 Extract only part of a game with repeatable `--include` / `--exclude` glob
@@ -114,18 +129,24 @@ The output path is read from the manifest when omitted. During extraction,
 re-check existing files), and transient I/O errors are retried automatically
 (`--retries`, default 2). Use `--skip-errors` to keep
 going when individual files fail and `--verbose` to print every processed file.
-The progress bar shows the percentage, bytes, current speed and ETA.
+The progress bar shows the percentage, bytes, current speed, ETA, file count
+and the current file name; it is drawn only on interactive terminals unless
+`--verbose` is used.
 
 ### Interactive shell
 
-Run `ps3iso` with no arguments (or `ps3iso shell`) to open an CLI-style
+Run `ps3iso` with no arguments (or `ps3iso shell`) to open a CLI-style
 prompt with command history and saved commands:
 
 ```text
 $ ps3iso
-ps3iso 0.1.0 (developed by NGF76)
-Interactive PS3 ISO shell. Tab completes commands, saved names,
-options and paths; Ctrl+R searches history. Type help or exit.
+  ps3iso 0.1.0  ·  Developed by NGF76
+  ──────────────────────────────────────────────────────
+  Interactive PS3 ISO shell
+
+  Tab       complete commands, options and paths
+  Ctrl+R    search command history
+  help      list commands · exit to quit
 
 ps3iso [~]> save blur /games/Blur
 Saved blur: /games/Blur
@@ -195,6 +216,7 @@ ps3iso shell < my-commands.txt
 | `--require-ps3` | Fail unless the image looks like a PS3 game. |
 | `--no-progress` | Disable the progress bar (percentage, speed and ETA). |
 | `--json` | Print a JSON result instead of a summary. |
+| `--color auto\|always\|never` | Control colors and rich terminal formatting (default: `auto`). |
 | `--filesystem auto\|udf\|iso9660` | Filesystem reader to use (default: `auto`). |
 
 By default the extractor writes to a temporary sibling directory and atomically

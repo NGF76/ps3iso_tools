@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, TextIO
 
 from . import __author__, __version__
+from .style import Theme, brand_header, resolve_color_mode, style_help_text
 
 try:  # pragma: no cover - readline is unavailable on some platforms
     import readline
@@ -70,10 +71,13 @@ EXTRACT_OPTIONS = [
     "--verbose",
     "--no-progress",
     "--json",
+    "--color",
 ]
-VERIFY_OPTIONS = ["--manifest", "--quick", "--strict", "--json"]
-SIMPLE_OPTIONS = ["--filesystem", "--json"]
+VERIFY_OPTIONS = ["--manifest", "--quick", "--strict", "--json", "--color"]
+LIST_OPTIONS = ["--filesystem", "--tree", "--flat", "--json", "--color"]
+SIMPLE_OPTIONS = ["--filesystem", "--json", "--color"]
 FILESYSTEM_VALUES = ["auto", "udf", "iso9660"]
+COLOR_VALUES = ["auto", "always", "never"]
 
 
 def _escape_path(value: str) -> str:
@@ -176,9 +180,13 @@ class Shell:
         interactive: Optional[bool] = None,
         out: Optional[TextIO] = None,
         err: Optional[TextIO] = None,
+        color_mode: str = "auto",
     ) -> None:
         self.out = out if out is not None else sys.stdout
         self.err = err if err is not None else sys.stderr
+        self.color_mode = resolve_color_mode(color_mode)
+        self.theme = Theme.detect(self.out, self.color_mode)
+        self.err_theme = Theme.detect(self.err, self.color_mode)
         self.commands_path = Path(
             commands_path if commands_path is not None else default_commands_path()
         )
@@ -318,7 +326,12 @@ class Shell:
     def _run_cli(self, tokens: Sequence[str]) -> int:
         from . import cli  # imported lazily to avoid a cycle
 
-        return cli.main(list(tokens))
+        args = list(tokens)
+        if args and not any(
+            token == "--color" or token.startswith("--color=") for token in args
+        ):
+            args = [args[0], "--color", self.color_mode] + args[1:]
+        return cli.main(args)
 
     def _looks_like_path(self, token: str) -> bool:
         path = Path(token).expanduser()
@@ -359,15 +372,27 @@ class Shell:
             )
         except OSError as exc:
             raise ShellError("cannot list %s: %s" % (target, exc.strerror))
+        theme = self.theme
         for entry in entries:
             if entry.is_dir():
-                self._print(entry.name + "/")
+                name = entry.name + "/"
+                self._print(theme.accent(name) if theme.color else name)
             elif entry.is_symlink():
                 try:
                     link = os.readlink(entry.path)
                 except OSError:
                     link = "?"
-                self._print("%s -> %s" % (entry.name, link))
+                if theme.color:
+                    self._print(
+                        "%s%s%s"
+                        % (
+                            theme.magenta(entry.name),
+                            theme.dim(" -> "),
+                            theme.info(link),
+                        )
+                    )
+                else:
+                    self._print("%s -> %s" % (entry.name, link))
             else:
                 self._print(entry.name)
         return 0
@@ -417,7 +442,10 @@ class Shell:
                 raise ShellError("history count must be positive")
         start = max(0, len(self.history) - count)
         for index, line in enumerate(self.history[start:], start=start + 1):
-            self._print("%5d  %s" % (index, line))
+            number = "%5d" % index
+            if self.theme.color:
+                number = self.theme.dim(number)
+            self._print("%s  %s" % (number, line))
         return 0
 
     def _cmd_save(self, args: Sequence[str]) -> int:
@@ -454,7 +482,10 @@ class Shell:
             return 0
         width = max(len(name) for name in self.saved)
         for name in sorted(self.saved, key=str.lower):
-            self._print("%-*s  %s" % (width, name, _join_tokens(self.saved[name])))
+            label = "%-*s" % (width, name)
+            if self.theme.color:
+                label = self.theme.accent(label)
+            self._print("%s  %s" % (label, _join_tokens(self.saved[name])))
         return 0
 
     def _cmd_run(self, args: Sequence[str]) -> int:
@@ -591,6 +622,41 @@ class Shell:
     # ------------------------------------------------------------------
 
     def _print_banner(self) -> None:
+        theme = self.theme
+        if theme.rich:
+            bullet = theme.dim(theme.icon("bullet"))
+            self._print(
+                brand_header(
+                    theme,
+                    __version__,
+                    __author__,
+                    "Interactive PS3 ISO shell",
+                    width=54,
+                )
+            )
+            self._print("")
+            self._print(
+                "  %s  %s"
+                % (
+                    theme.label("Tab".ljust(8)),
+                    "complete commands, options and paths",
+                )
+            )
+            self._print(
+                "  %s  %s"
+                % (theme.label("Ctrl+R".ljust(8)), "search command history")
+            )
+            self._print(
+                "  %s  %s %s %s"
+                % (
+                    theme.label("help".ljust(8)),
+                    "list commands",
+                    bullet,
+                    "exit to quit",
+                )
+            )
+            self._print("")
+            return
         self._print("ps3iso %s (developed by %s)" % (__version__, __author__))
         self._print(
             "Interactive PS3 ISO shell. Tab completes commands, saved names,\n"
@@ -608,7 +674,20 @@ class Shell:
             label = str(cwd)
         if len(label) > 34:
             label = "..." + label[-31:]
-        return "ps3iso [%s]> " % label
+        if not self.theme.color:
+            return "ps3iso [%s]> " % label
+
+        def wrap(text: str) -> str:
+            # readline needs non-printing markers so colors do not affect
+            # cursor position and line editing.
+            if readline is not None:
+                return "\001" + text + "\002"
+            return text
+
+        return "%s [%s]> " % (
+            wrap(self.theme.accent("ps3iso")),
+            wrap(self.theme.info(label)),
+        )
 
     # ------------------------------------------------------------------
     # Tab completion
@@ -699,6 +778,8 @@ class Shell:
     ) -> List[str]:
         if args and args[-1] == "--filesystem":
             return _filter_prefix(FILESYSTEM_VALUES, text)
+        if args and args[-1] == "--color":
+            return _filter_prefix(COLOR_VALUES, text)
         if args and args[-1] in ("--include", "--exclude"):
             return []
         if args and args[-1] in ("--manifest", "--verify-manifest"):
@@ -708,6 +789,8 @@ class Shell:
                 options = EXTRACT_OPTIONS
             elif command == "verify":
                 options = VERIFY_OPTIONS
+            elif command == "list":
+                options = LIST_OPTIONS
             else:
                 options = SIMPLE_OPTIONS
             return _filter_prefix(options, text)
@@ -753,7 +836,7 @@ class Shell:
         return sorted(set(results), key=str.lower)
 
     def _help(self) -> None:
-        self._print(
+        text = (
             "Commands:\n"
             "  <path>                     Extract an ISO file or game folder\n"
             "  extract <path> [options]   Extract (same options as the CLI)\n"
@@ -761,17 +844,21 @@ class Shell:
             "  list <path>                List image contents\n"
             "  verify <dir> --manifest F  Check an extracted folder\n"
             "\n"
+            "Navigation:\n"
             "  cd [dir]   pwd   ls [dir]   clear\n"
             "\n"
+            "Saved commands:\n"
             "  save <name> <command>      Save a command, e.g.\n"
             "                               save blur extract ~/Desktop/Blur\n"
             "  saved                      List saved commands\n"
             "  run <name> [args ...]      Run a saved command\n"
             "  forget <name>              Delete a saved command\n"
             "\n"
+            "History:\n"
             "  history [N]                Show recent commands\n"
             "  history export <file>      Write history to a file\n"
             "  history clear              Delete history\n"
+            "\n"
             "  help / exit                Show this help / leave the shell\n"
             "\n"
             "Tab completes commands, saved names, options and file paths.\n"
@@ -782,9 +869,15 @@ class Shell:
             "  %s"
             % (self.history_path, self.commands_path)
         )
+        self._print(style_help_text(text, self.theme))
 
     def _error(self, message: str) -> None:
-        self._print("ps3iso: error: %s" % message, file=self.err)
+        prefix = "ps3iso: %s" % (
+            self.err_theme.error("error:")
+            if self.err_theme.color
+            else "error:"
+        )
+        self._print("%s %s" % (prefix, message), file=self.err)
 
     def _print(self, message: str = "", *, end: str = "\n", file: Optional[TextIO] = None) -> None:
         target = file if file is not None else self.out
@@ -795,10 +888,10 @@ class Shell:
             pass
 
 
-def main(no_history: bool = False) -> int:
+def main(no_history: bool = False, color_mode: str = "auto") -> int:
     """Convenience entry point used by the CLI."""
 
-    shell = Shell(no_history=no_history)
+    shell = Shell(no_history=no_history, color_mode=color_mode)
     try:
         return shell.run()
     except ShellExit as exc:

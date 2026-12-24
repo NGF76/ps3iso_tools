@@ -25,6 +25,7 @@ from .errors import ExtractionError, ImageError, Ps3IsoError, UsageError
 from .filesystem import Filesystem, Node
 from .image import resolve_image_path
 from .sfo import parse_sfo
+from .style import Theme, resolve_color_mode
 from .util import (
     human_duration,
     human_size,
@@ -102,6 +103,7 @@ class Options:
     retries: int = 2
     skip_errors: bool = False
     verbose: bool = False
+    color: str = "auto"
 
     def validate(self) -> None:
         if self.force and self.continue_:
@@ -891,6 +893,7 @@ class Progress:
         total_bytes: int,
         enabled: bool,
         verbose: bool = False,
+        color_mode: str = "auto",
     ):
         self.total_files = total_files
         self.total_bytes = total_bytes
@@ -903,8 +906,41 @@ class Progress:
         self.failed = 0
         self.started = time.monotonic()
         self._last_render = 0.0
-        self._tty = bool(getattr(sys.stderr, "isatty", lambda: False)()) and not verbose
+        self.theme = Theme.detect(sys.stderr, resolve_color_mode(color_mode))
+        self._tty = self.theme.tty and not verbose
         self._dirty = False
+
+    def _write_verbose(self, path: str, skipped: bool, failed: bool) -> None:
+        theme = self.theme
+        if theme.rich:
+            if failed:
+                line = "  %s %s" % (
+                    theme.error(theme.icon("fail")),
+                    theme.error(path),
+                )
+            elif skipped:
+                line = "  %s %s" % (
+                    theme.dim(theme.icon("bullet")),
+                    theme.dim(path),
+                )
+            else:
+                line = "  %s %s" % (
+                    theme.success(theme.icon("ok")),
+                    path,
+                )
+        else:
+            if failed:
+                status = "FAILED"
+            elif skipped:
+                status = "skip"
+            else:
+                status = "write"
+            line = "%-6s %s" % (status, path)
+        try:
+            sys.stderr.write(line + "\n")
+            sys.stderr.flush()
+        except OSError:
+            pass
 
     def add(
         self,
@@ -921,17 +957,7 @@ class Progress:
             if failed:
                 self.failed += 1
             if self.verbose and path:
-                if failed:
-                    status = "FAILED"
-                elif skipped:
-                    status = "skip"
-                else:
-                    status = "write"
-                try:
-                    sys.stderr.write("%-6s %s\n" % (status, path))
-                    sys.stderr.flush()
-                except OSError:
-                    pass
+                self._write_verbose(path, skipped, failed)
             now = time.monotonic()
             should_render = self.enabled and self._tty and (
                 now - self._last_render >= 0.08
@@ -951,11 +977,24 @@ class Progress:
         else:
             fraction = 0.0
         percent = int(fraction * 100)
-        bar_width = 24
+        width = shutil.get_terminal_size((100, 24)).columns
+        theme = self.theme
+        if width >= 110:
+            bar_width = 24
+        elif width >= 90:
+            bar_width = 20
+        else:
+            bar_width = 14
         filled = int(round(fraction * bar_width))
-        bar = "#" * filled + "-" * (bar_width - filled)
+        if theme.unicode:
+            filled_char, empty_char = "█", "░"
+        else:
+            filled_char, empty_char = "#", "-"
+        bar = theme.accent(filled_char * filled) + theme.dim(
+            empty_char * (bar_width - filled)
+        )
         if self.total_bytes > 0:
-            amount = "%s/%s" % (
+            amount = "%s / %s" % (
                 human_size(self.bytes),
                 human_size(self.total_bytes),
             )
@@ -966,22 +1005,30 @@ class Progress:
             eta = "  ETA %s" % human_duration(
                 (self.total_bytes - self.bytes) / rate
             )
-        label = path
-        if len(label) > 48:
-            label = "..." + label[-45:]
-        line = "[%s] %3d%%  %s  %s/s%s  %d/%d  %s" % (
-            bar,
+        line = "%s%3d%%  %s  %s  %s/s%s  %d/%d" % (
+            theme.accent(theme.icon("focus")) + " ",
             percent,
+            bar,
             amount,
             human_size(rate),
             eta,
             self.files,
             self.total_files,
-            label,
         )
-        width = shutil.get_terminal_size((100, 24)).columns
+        if path:
+            single = path.replace("\n", " ").replace("\r", " ")
+            remaining = width - 1 - theme.visible_len(line) - 2
+            if remaining >= 6:
+                if len(single) > remaining:
+                    ellipsis = theme.icon("ellipsis")
+                    if len(ellipsis) >= remaining:
+                        single = single[-remaining:]
+                    else:
+                        single = ellipsis + single[-(remaining - len(ellipsis)) :]
+                line += "  " + theme.dim(single)
+        padding = " " * max(0, width - 1 - theme.visible_len(line))
         try:
-            sys.stderr.write("\r" + line[: max(0, width - 1)].ljust(width - 1))
+            sys.stderr.write("\r" + line + padding)
             sys.stderr.flush()
             self._dirty = True
         except OSError:
@@ -1514,6 +1561,7 @@ def _extract_entries(
         plan.total_bytes,
         options.progress,
         verbose=options.verbose,
+        color_mode=options.color,
     )
     digests = _DigestStore()
     failures: List[Tuple[str, str]] = []
